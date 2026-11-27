@@ -1,0 +1,41 @@
+# Execution simulator parameters -- SPEC.md 7 -- and the contested empirical
+# constants SPEC.md requires be parameterized rather than hard-coded.
+
+version: 1
+
+spread:
+  # SPEC.md 7 / 13.6: Corwin & Schultz (2012) high-low estimator by default.
+  # Known bias, worst in illiquid names. Sensitivity-tested against the
+  # minute-bar proxy; a flat basis-point haircut is not acceptable (3.4).
+  source: corwin_schultz        # corwin_schultz | minute_bar_proxy | quotes
+  sensitivity_sources: [corwin_schultz, minute_bar_proxy]
+
+impact:
+  # impact_bps = k * sigma_daily * sqrt(order_size / ADV)
+  # SPEC.md 7 / 13.2: k is contested. Sweep, do not pick.
+  k: 0.5
+  k_sensitivity_range: [0.1, 1.0]
+
+borrow:
+  # SPEC.md 7: unavailability is a rejected fill, not an expensive one.
+  reject_when_unavailable: true
+
+financing:
+  # SPEC.md 3.4: identically zero in the first pass. Leverage fixed at 1x;
+  # anything else is a position-sizing decision, out of scope per 1.2.
+  leverage: 1.0
+  enabled: false
+
+delisting:
+  # SPEC.md 5.2.1: Shumway (1997), Shumway & Warther (1999) substitutes, used
+  # only where the vendor return is missing and the delisting was
+  # performance-related. Contested constants -- sensitivity-tested.
+  performance_related_return:
+    nyse_amex: -0.30
+    nasdaq: -0.55
+
+controls:
+  # SPEC.md 10, M3: TOST equivalence gate on the random and null control
+  # sources. Failure-to-reject is not the test.
+  tost_bound_bps: 10.0
+  tost_confidence: 0.90

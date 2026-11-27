@@ -1,0 +1,85 @@
+# Per-source collector, parser, and analysis configuration.
+#
+# SPEC.md 5.2: `effective_ts_utc` is derived at parse time by the `effective_rule`
+# declared here. A source with no rule is a startup failure -- it must never
+# silently default to something plausible.
+# SPEC.md 3.2: `cohort` is the calendar grain for the IC cross-section, default
+# monthly. A grain too fine for a sparse source yields cohorts of one, where a
+# rank correlation is undefined.
+#
+# Values below are transcribed from SPEC.md 5.2 and 6. Nothing here is
+# implemented yet -- these are the declarations the parsers (M2) will read.
+
+version: 1
+
+defaults:
+  cohort: month
+  min_cohort_events: 5   # SPEC.md 3.2: smaller cohorts excluded, count reported
+
+sources:
+  benzinga_ratings:
+    name: Benzinga analyst ratings
+    tier: A
+    vendor: massive
+    cadence: intraday
+    effective_rule: next_market_open_at_or_after_publish
+    cohort: day
+
+  benzinga_insights:
+    name: Benzinga analyst insights (rationale text)
+    tier: A
+    vendor: massive
+    cadence: intraday
+    effective_rule: next_market_open_at_or_after_publish
+    cohort: month
+
+  benzinga_earnings:
+    name: Benzinga earnings and guidance
+    tier: A
+    vendor: massive
+    cadence: intraday
+    effective_rule: next_market_open_at_or_after_publish
+    cohort: month
+    is_pick_source: false   # SPEC.md 6: confounder control, not a pick source
+
+  edgar_form4:
+    name: SEC Form 4 insider transactions
+    tier: A
+    vendor: sec_edgar
+    cadence: intraday
+    effective_rule: filing_acceptance_timestamp
+    cohort: month
+
+  edgar_13f:
+    name: SEC 13F institutional holdings
+    tier: A
+    vendor: sec_edgar
+    cadence: quarterly
+    effective_rule: filing_date
+    cohort: quarter
+
+  quiver_congress:
+    name: Quiver Quantitative congressional trades
+    tier: A
+    vendor: quiver
+    cadence: daily
+    effective_rule: disclosure_date
+    cohort: month
+
+  # SPEC.md 6: controls are not optional and are built at M2, alongside the
+  # Tier A parsers -- not at M3 where the gate is.
+  control_random:
+    name: Random control
+    tier: control
+    cadence: synthetic
+    effective_rule: mirrors_target_source
+    cohort: month
+    mirrors: [benzinga_ratings, edgar_form4, quiver_congress]
+
+  control_null:
+    name: Null control
+    tier: control
+    cadence: synthetic
+    effective_rule: mirrors_target_source
+    cohort: month
+    mirrors: [benzinga_ratings, edgar_form4, quiver_congress]

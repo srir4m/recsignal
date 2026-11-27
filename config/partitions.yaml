@@ -1,0 +1,27 @@
+# Partition rule -- SPEC.md 5.3, INVARIANT.
+#
+# Committed to git BEFORE any analysis run. The pre-registration check compares
+# this file's commit timestamp against the earliest `experiment_run.created_at`.
+#
+# The rule reads `effective_ts_utc`. Never `ingest_ts_utc`: backfilled history
+# has a uniform ingest date and would collapse every event into one partition.
+#
+# Partition is recomputed on every parse from this rule, never frozen at first
+# write. A test asserts no event changes partition across a re-parse, so an edit
+# here fails loudly instead of quietly migrating events across the holdout
+# boundary.
+
+version: 1
+timestamp_column: effective_ts_utc
+
+boundaries:
+  train_end: 2024-01-01        # exclusive
+  validation_end: 2025-07-01   # exclusive; validation is 2024-01-01 .. 2025-06-30
+
+# SPEC.md 13.7: a purge gap between partitions is the standard remedy for return
+# windows crossing a boundary. Not built. Documented, not solved.
+purge_gap_trading_days: 0
+
+holdout:
+  requires_flag: "--use-holdout"
+  records_in_registry: used_holdout

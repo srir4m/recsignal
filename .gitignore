@@ -1,0 +1,19 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+dist/
+build/
+*.egg-info/
+
+# Data artifacts -- never committed. The raw archive lives in R2; bars live on
+# disk as Parquet. Vendor terms restrict redistribution (SPEC.md section 6).
+data/
+*.parquet
+*.duckdb
+
+node_modules/
+ui/dist/

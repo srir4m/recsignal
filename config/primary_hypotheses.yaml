@@ -1,0 +1,82 @@
+# Pre-registered primary hypotheses -- SPEC.md 3.7, INVARIANT.
+#
+# These are the ONLY cells whose p-values are interpreted as confirmatory. Runs
+# targeting them set `is_primary = true`. Every other cell of the surface is
+# exploratory: reported as an effect size with a confidence interval, never as a
+# significance claim.
+#
+# `hypothesis_family` is declared here and by the run, never inferred after the
+# fact. Benjamini-Hochberg FDR control is applied within a family, which is what
+# stops the family being redrawn around whatever turned out to be significant.
+#
+# STATUS: DRAFT, NOT YET RATIFIED.
+#   Committed now so the git timestamp precedes the first `experiment_run` row,
+#   which is the assertion SPEC.md 5.3 actually tests. The set below is derived
+#   from the prior work in SPEC.md 2 and the novel contributions in 2.1; it has
+#   not been reviewed by the author. Amend it freely UNTIL the first analysis
+#   run exists -- after that, editing this file retroactively invalidates the
+#   pre-registration claim and the amendment must be recorded as such instead.
+#
+# Scope: `train` only. Validation is for a set that survives here; the holdout
+# needs `--use-holdout` and is recorded in the registry (SPEC.md 5.3).
+
+version: 1
+status: draft
+partition: train
+signal_kind: direction_sign   # first pass, SPEC.md 3.2 -- a three-level rank,
+                              # not averageable with a continuous IC
+
+families:
+
+  # SPEC.md 2: Engelberg, Sasseville & Williams document spike-and-reversal with
+  # CAR peaking ~2 days out and decaying toward zero. SPEC.md 2.1: the overnight
+  # gap (Neumann & Kenny) means the tradable entry is the open, not the publish
+  # timestamp -- so the question is what survives past the opening print.
+  benzinga_latency_decay:
+    description: >
+      Analyst rating changes carry abnormal return at the earliest physically
+      tradable entry, and that return decays with entry latency.
+    prediction: CAR > 0 at l = 0; strictly decreasing in l
+    cells:
+      - {source_id: benzinga_ratings, latency_seconds: 0,     horizon_days: 2,  liquidity_quintile: null}
+      - {source_id: benzinga_ratings, latency_seconds: 3600,  horizon_days: 2,  liquidity_quintile: null}
+      - {source_id: benzinga_ratings, latency_seconds: 86400, horizon_days: 2,  liquidity_quintile: null}
+      - {source_id: benzinga_ratings, latency_seconds: 0,     horizon_days: 21, liquidity_quintile: null}
+
+  # SPEC.md 2.1: the far end of the same latency axis. l = 0 here already sits up
+  # to 45 days after the trade, which is the point -- the STOCK Act lag is a
+  # structural embargo, reported separately from l.
+  congress_disclosure_lag:
+    description: >
+      Congressional trades carry abnormal return measured from the disclosure
+      date, at horizons long enough for a 45-day-stale signal to still pay.
+    prediction: CAR > 0 at l = 0
+    cells:
+      - {source_id: quiver_congress, latency_seconds: 0, horizon_days: 21, liquidity_quintile: null}
+      - {source_id: quiver_congress, latency_seconds: 0, horizon_days: 63, liquidity_quintile: null}
+
+  # SPEC.md 2: the effect concentrates in small, illiquid, high-idiosyncratic-
+  # volatility stocks -- and SPEC.md 2's empirical warning is that this is
+  # exactly where costs and borrow bite hardest (SJIM/LJIM closed). Testing the
+  # gross claim and the net claim as one family keeps the second from being
+  # quietly dropped when it fails.
+  liquidity_concentration:
+    description: >
+      Abnormal return concentrates in the least liquid quintile, and does not
+      survive realistic costs there.
+    prediction: CAR(q=1) > CAR(q=5); net_alpha(q=1) <= 0
+    cells:
+      - {source_id: benzinga_ratings, latency_seconds: 0, horizon_days: 2, liquidity_quintile: 1}
+      - {source_id: benzinga_ratings, latency_seconds: 0, horizon_days: 2, liquidity_quintile: 5}
+      - {source_id: edgar_form4,      latency_seconds: 0, horizon_days: 21, liquidity_quintile: 1}
+
+# NOT hypotheses. Listed so they are not mistaken for one.
+#
+# - The pre-event leakage check over h in [-5, -1] (SPEC.md 3.3) is a diagnostic.
+#   Nonzero CAR there means leaked information or wrong timestamps; it is not a
+#   finding, and per SPEC.md 13.5 it is the only remaining detector for vendor
+#   timestamp corruption.
+# - The random and null control sources (SPEC.md 6) are a TOST equivalence gate
+#   at M3, not a hypothesis. Alpha on either means a bug.
+# - The breadth adjustment in SPEC.md 3.5 rests on an unresolved assumption
+#   (13.1) and is sensitivity-tested, never presented as confirmatory.
