@@ -330,6 +330,7 @@ erDiagram
         date first_trade_date
         date delist_date
         string delist_reason
+        string delist_exchange
         float delist_return
     }
     SECURITY_TICKER {
@@ -411,8 +412,19 @@ create table security (
     cusip            text,
     first_trade_date date,
     delist_date      date,
-    delist_reason    text,
-    delist_return    double precision
+    delist_reason    text check (delist_reason in
+                         ('performance','merger','liquidation','other')),
+    delist_exchange  text check (delist_exchange in ('nyse','amex','nasdaq','other')),
+    delist_return    double precision,
+
+    -- §5.2.1 picks the Shumway substitute by reason and exchange, so a
+    -- delisting without both cannot be resolved.
+    constraint delist_fields check (
+        (delist_date is null and delist_reason is null
+            and delist_exchange is null and delist_return is null)
+        or (delist_date is not null and delist_reason is not null
+            and delist_exchange is not null)
+    )
 );
 
 create table security_ticker (

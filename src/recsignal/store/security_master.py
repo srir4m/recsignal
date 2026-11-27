@@ -1,33 +1,101 @@
-"""Security master -- identity, ticker history, splits, delistings.
+"""Security master -- identity, ticker history, delistings.
 
 `SPEC.md` 5.1: `security_id` is permanent and holds identity only. Ticker
 history lives in `security_ticker` and is resolved as-of a date. This is what
 makes a 2019 "FB" recommendation resolve to the same entity as 2023 "META"
 bars, and what stops a reused ticker attaching another company's returns to an
 event -- a failure that does not raise, it quietly corrupts every CAR.
+
+The master is an immutable in-memory value built from rows, not a handle onto a
+database: resolution is a pure function of the rows it was built from, so it
+carries no hidden state (`CLAUDE.md`, "Before writing a new module"). Loading
+the rows from Postgres or a vendor is a separate step at the boundary.
+
+Integrity is checked once, at construction. An ambiguous ticker history is
+exactly the reused-ticker failure above, so it raises rather than resolving to
+whichever row happens to come first.
+
+Splits are carried in the bar store (split-adjusted bars, `store/bars.py`), not
+here.
 """
 
 from __future__ import annotations
 
+from bisect import bisect_right
+from collections import defaultdict
+from collections.abc import Iterable, Sequence
 from datetime import date
+from itertools import pairwise
+from typing import Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, model_validator
+
+from recsignal.config import DelistingConfig
+
+DelistReason = Literal["performance", "merger", "liquidation", "other"]
+"""Why a security left the universe -- decides the `SPEC.md` 5.2.1 rule.
+
+Only `performance` has a Shumway substitute. `merger` and `liquidation` take the
+actual distribution value. `other` covers anything a vendor code does not map
+onto those three; it gets no substitute either.
+"""
+
+Exchange = Literal["nyse", "amex", "nasdaq", "other"]
+"""Listing exchange at delisting. Shumway's constants exist for the first three."""
+
+
+class SecurityMasterError(ValueError):
+    """The rows handed to `SecurityMaster` are inconsistent."""
+
+
+class UnresolvableDelistingReturnError(ValueError):
+    """A delisted security has no vendor return and no defensible substitute.
+
+    Raised rather than defaulting to zero: a silent zero on a failed company is
+    the survivorship bias `SPEC.md` 5.2.1 exists to prevent.
+    """
 
 
 class Security(BaseModel):
     """Permanent identity plus delisting outcome -- `SPEC.md` 5.1, 5.2.1."""
 
+    model_config = ConfigDict(frozen=True)
+
     security_id: UUID
     cusip: str | None
     first_trade_date: date | None
     delist_date: date | None
-    delist_reason: str | None
+    delist_reason: DelistReason | None
+    delist_exchange: Exchange | None
     delist_return: float | None
+
+    @model_validator(mode="after")
+    def _delisting_fields_consistent(self) -> Self:
+        if self.delist_date is None:
+            stray = [
+                name
+                for name in ("delist_reason", "delist_exchange", "delist_return")
+                if getattr(self, name) is not None
+            ]
+            if stray:
+                msg = f"{', '.join(stray)} set without delist_date"
+                raise ValueError(msg)
+        elif self.delist_reason is None or self.delist_exchange is None:
+            msg = "a delisted security needs delist_reason and delist_exchange"
+            raise ValueError(msg)
+        return self
 
 
 class SecurityTicker(BaseModel):
-    """A ticker window. `valid_to` is null while current."""
+    """A ticker window, half-open: `valid_from` inclusive, `valid_to` exclusive.
+
+    `valid_to` is null while current. Half-open matches the DDL's
+    `valid_to > valid_from` and lets a rename hand over on one date with no gap
+    and no overlap.
+    """
+
+    model_config = ConfigDict(frozen=True)
 
     security_ticker_id: UUID
     security_id: UUID
@@ -35,31 +103,120 @@ class SecurityTicker(BaseModel):
     valid_from: date
     valid_to: date | None
 
+    @model_validator(mode="after")
+    def _window_non_empty(self) -> Self:
+        if self.valid_to is not None and self.valid_to <= self.valid_from:
+            msg = f"ticker window for {self.ticker!r} is empty or inverted"
+            raise ValueError(msg)
+        return self
 
-def resolve_ticker(ticker: str, as_of: date) -> UUID | None:
-    """Resolve a raw ticker to a permanent `security_id` as-of a date.
-
-    Resolution is always as-of the event's effective date, never as-of now.
-    """
-    raise NotImplementedError
-
-
-def get_security(security_id: UUID) -> Security:
-    """Fetch identity and delisting fields for one security."""
-    raise NotImplementedError
+    def contains(self, as_of: date) -> bool:
+        """Whether `as_of` falls inside this window."""
+        return self.valid_from <= as_of and (
+            self.valid_to is None or as_of < self.valid_to
+        )
 
 
-def delisting_return(
-    security: Security,
-    *,
-    performance_related_nyse_amex: float,
-    performance_related_nasdaq: float,
-) -> float | None:
+def _check_disjoint(windows: Sequence[SecurityTicker], what: str) -> None:
+    """Raise if any two windows, sorted by `valid_from`, overlap."""
+    for prev, nxt in pairwise(windows):
+        if prev.valid_to is None or prev.valid_to > nxt.valid_from:
+            msg = (
+                f"overlapping ticker windows for {what}: "
+                f"{prev.ticker} {prev.valid_from}..{prev.valid_to} and "
+                f"{nxt.ticker} {nxt.valid_from}..{nxt.valid_to}"
+            )
+            raise SecurityMasterError(msg)
+
+
+class SecurityMaster:
+    """Immutable as-of view over `security` and `security_ticker` rows."""
+
+    def __init__(
+        self,
+        securities: Iterable[Security],
+        tickers: Iterable[SecurityTicker],
+    ) -> None:
+        by_id: dict[UUID, Security] = {}
+        for sec in securities:
+            if sec.security_id in by_id:
+                msg = f"duplicate security_id {sec.security_id}"
+                raise SecurityMasterError(msg)
+            by_id[sec.security_id] = sec
+
+        by_ticker: defaultdict[str, list[SecurityTicker]] = defaultdict(list)
+        by_security: defaultdict[UUID, list[SecurityTicker]] = defaultdict(list)
+        for row in tickers:
+            if row.security_id not in by_id:
+                msg = f"ticker {row.ticker!r} references unknown {row.security_id}"
+                raise SecurityMasterError(msg)
+            by_ticker[row.ticker].append(row)
+            by_security[row.security_id].append(row)
+
+        for ticker, rows in by_ticker.items():
+            rows.sort(key=lambda r: r.valid_from)
+            _check_disjoint(rows, f"ticker {ticker!r}")
+        for security_id, rows in by_security.items():
+            rows.sort(key=lambda r: r.valid_from)
+            _check_disjoint(rows, f"security {security_id}")
+
+        self._securities = by_id
+        self._windows = {t: tuple(rows) for t, rows in by_ticker.items()}
+        self._starts = {
+            t: tuple(r.valid_from for r in rows) for t, rows in by_ticker.items()
+        }
+
+    def resolve_ticker(self, ticker: str, as_of: date) -> UUID | None:
+        """Resolve a raw ticker to a permanent `security_id` as-of a date.
+
+        Resolution is always as-of the event's effective date, never as-of now.
+        `as_of` is an exchange-local trading date: converting `effective_ts_utc`
+        to it is the caller's job. Matching is exact; normalising vendor
+        spellings (`BRK.B` vs `BRK-B`) belongs in the parser.
+        """
+        windows = self._windows.get(ticker)
+        if windows is None:
+            return None
+        # Windows are disjoint and sorted, so only the last one starting on or
+        # before `as_of` can contain it.
+        i = bisect_right(self._starts[ticker], as_of) - 1
+        if i >= 0 and windows[i].contains(as_of):
+            return windows[i].security_id
+        return None
+
+    def get_security(self, security_id: UUID) -> Security:
+        """Fetch identity and delisting fields for one security.
+
+        Raises `KeyError` for an unknown id: every `security_id` in the event
+        store is a foreign key into this table, so a miss is a bug.
+        """
+        return self._securities[security_id]
+
+
+def delisting_return(security: Security, substitutes: DelistingConfig) -> float | None:
     """Final return for a delisted security -- `SPEC.md` 5.2.1.
 
-    Vendor return where one exists; the Shumway (1997) / Shumway & Warther
-    (1999) substitutes where it is missing and the delisting was
-    performance-related; the actual distribution value for mergers and
-    acquisitions. Truncating instead biases every long-horizon result upward.
+    - Not delisted: `None`.
+    - Vendor return present: the vendor return, whatever the reason.
+    - Missing and performance-related on NYSE/AMEX/NASDAQ: the Shumway (1997) /
+      Shumway & Warther (1999) substitute from `costs.yaml`, which is swept
+      rather than fixed.
+    - Missing otherwise: `UnresolvableDelistingReturnError`. Mergers and
+      liquidations take the actual distribution value, which only the vendor
+      has. Truncating or defaulting biases every long-horizon result upward.
     """
-    raise NotImplementedError
+    if security.delist_date is None:
+        return None
+    if security.delist_return is not None:
+        return security.delist_return
+    if security.delist_reason == "performance":
+        if security.delist_exchange in ("nyse", "amex"):
+            return substitutes.nyse_amex
+        if security.delist_exchange == "nasdaq":
+            return substitutes.nasdaq
+    msg = (
+        f"security {security.security_id} delisted {security.delist_date} "
+        f"({security.delist_reason}, {security.delist_exchange}) has no vendor "
+        "delisting return and no substitute applies"
+    )
+    raise UnresolvableDelistingReturnError(msg)
