@@ -280,7 +280,7 @@ def _query_bars(
         )
         select * from b where trade_date >= $start
         order by security_id, trade_date
-    """
+    """  # noqa: S608 -- interpolates constants and quote-escaped paths; values bind
     params = {"ids": [str(s) for s in security_ids], "start": start, "end": end}
     with duckdb.connect() as con:
         out: pl.DataFrame = con.execute(sql, params).pl()
@@ -295,7 +295,7 @@ def _last_bar_dates(security_ids: Sequence[UUID], root: Path) -> dict[str, date]
     sql = f"""
         select security_id, max(trade_date) from {_sql_files(files)}
         where security_id in (select unnest($ids)) group by security_id
-    """
+    """  # noqa: S608 -- interpolates constants and quote-escaped paths; values bind
     with duckdb.connect() as con:
         rows: list[tuple[str, date]] = con.execute(
             sql, {"ids": [str(s) for s in security_ids]}
@@ -318,7 +318,7 @@ def load_bars(
     return _query_bars(security_ids, start, end, root).drop("prev_close")
 
 
-def returns_panel(
+def returns_panel(  # noqa: PLR0913, PLR0917 -- every input explicit, no hidden state
     security_ids: Sequence[UUID],
     start: date,
     end: date,
@@ -355,7 +355,9 @@ def returns_panel(
             raise BarStoreError(msg)
         if start <= final <= end:
             dlret = delisting_return(sec, substitutes)
-            assert dlret is not None  # delist_date is set
+            if dlret is None:  # only for a security that is not delisted
+                msg = f"security {sid} has a delist_date but no delisting return"
+                raise BarStoreError(msg)
             delist_rows.append((str(sid), final, dlret))
 
     bars = _query_bars(security_ids, start, end, root)
@@ -366,7 +368,7 @@ def returns_panel(
     )
     price_ret = (pl.col("close") + pl.col("dividend")) / pl.col("prev_close") - 1
     is_delisting_day = pl.col("dlret").is_not_null()
-    out = (
+    return (
         bars.join(delist, on=_KEY, how="left")
         .with_columns(is_delisting_day=is_delisting_day)
         # A security whose only bar is its delisting day has no price return;
@@ -381,7 +383,6 @@ def returns_panel(
         .select(list(_RETURNS))
         .sort(_KEY)
     )
-    return out
 
 
 def _validate_input(
@@ -485,7 +486,7 @@ def _panel_bars(as_of: date, root: Path) -> pl.DataFrame:
             window w as (partition by security_id order by trade_date)
         )
         select * from b where k <= $max_k
-    """
+    """  # noqa: S608 -- interpolates constants and quote-escaped paths; values bind
     params = {"start": start, "as_of": as_of, "max_k": MOMENTUM_BARS + 1}
     with duckdb.connect() as con:
         out: pl.DataFrame = con.execute(sql, params).pl()

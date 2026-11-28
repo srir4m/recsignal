@@ -22,7 +22,7 @@ import numpy.typing as npt
 from recsignal.execution.costs import CostParams, Fill
 
 
-def simulate_fill(
+def simulate_fill(  # noqa: PLR0913, PLR0917 -- signature fixed by SPEC.md 7
     bars: npt.NDArray[np.float64],
     quotes: npt.NDArray[np.float64],
     timestamp: int,

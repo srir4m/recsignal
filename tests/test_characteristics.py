@@ -35,7 +35,7 @@ from tests.test_bars import _bars, _delisted, _live, _master
 AS_OF = date(2021, 3, 1)
 
 
-def _history(
+def _history(  # noqa: PLR0913 -- fixture builder; each keyword is one knob
     security_id: UUID,
     n: int,
     *,

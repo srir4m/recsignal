@@ -28,6 +28,7 @@ dev = [
     "hypothesis>=6.100",
     "ruff>=0.5",
     "mypy>=1.10",
+    "pytest-cov>=7.0",  # branch-coverage floor in the gate (AGENTS.md)
 ]
 
 [build-system]
@@ -57,8 +58,24 @@ select = [
     "C4",   # comprehensions
     "SIM",  # simplify
     "TID",  # tidy imports
+    "W",    # pycodestyle warnings
+    "S",    # bandit: security
+    "RET",  # return hygiene
+    "PIE",  # misc lint
+    "PT",   # pytest style
+    "ARG",  # unused arguments
+    "DTZ",  # naive datetimes -- the three timestamps are UTC (SPEC.md 5.2)
+    "T20",  # stray print()
+    "ERA",  # commented-out code
+    "PL",   # pylint
+    "TRY",  # exception hygiene
     "RUF",
 ]
+# Long, specific exception messages are the house style: they name the row.
+ignore = ["TRY003"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "PLR2004", "ARG001"]
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"
@@ -68,7 +85,7 @@ docstring-code-format = true
 
 [tool.mypy]
 python_version = "3.12"
-files = ["src/recsignal"]
+files = ["src/recsignal", "tests"]
 strict = true
 warn_unreachable = true
 plugins = ["pydantic.mypy"]
@@ -79,4 +96,19 @@ ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q"
+addopts = [
+    "-q",
+    "-ra",
+    "--strict-markers",
+    "--strict-config",
+    "--cov=recsignal",
+    "--cov-branch",
+    "--cov-report=term-missing:skip-covered",
+    "--cov-fail-under=85",
+]
+xfail_strict = true
+filterwarnings = ["error"]
+
+[tool.coverage.report]
+# Unbuilt milestones are NotImplementedError stubs; they are not untested code.
+exclude_also = ["if TYPE_CHECKING:", "raise NotImplementedError"]
