@@ -122,6 +122,11 @@ def _validate(frame: pl.DataFrame) -> pl.DataFrame:
             raise BarStoreError(msg)
 
     checks = {
+        # NaN is not null to Polars and fails every comparison, so without this
+        # it passes every check below and poisons each return it touches.
+        "non-finite value": pl.any_horizontal(
+            ~pl.col(c).is_finite() for c in _STORED if c not in _KEY
+        ),
         "nonpositive price": pl.any_horizontal(pl.col(c) <= 0 for c in _PRICES),
         "high below open/close/low": pl.col("high")
         < pl.max_horizontal("open", "close", "low"),

@@ -150,6 +150,9 @@ def test_write_does_not_mutate_store_when_validation_fails(tmp_path: Path) -> No
         lambda f: f.with_columns(dividend=pl.lit(-0.1)),
         lambda f: f.with_columns(close=pl.lit(None, dtype=pl.Float64)),
         lambda f: pl.concat([f, f.head(1)]),
+        lambda f: f.with_columns(close=pl.lit(float("nan"))),
+        lambda f: f.with_columns(volume=pl.lit(float("inf"))),
+        lambda f: f.with_columns(dividend=pl.lit(float("nan"))),
     ],
     ids=[
         "missing-column",
@@ -161,6 +164,9 @@ def test_write_does_not_mutate_store_when_validation_fails(tmp_path: Path) -> No
         "negative-dividend",
         "null-price",
         "duplicate-key",
+        "nan-price",
+        "inf-volume",
+        "nan-dividend",
     ],
 )
 def test_invalid_bars_are_rejected(tmp_path: Path, mutate: object) -> None:
