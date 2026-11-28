@@ -323,6 +323,7 @@ erDiagram
     EXPERIMENT_RUN ||--o{ STUDY_RESULT : produces
 
     SECURITY ||--o{ SECURITY_TICKER : "known as"
+    SECURITY ||--o{ SECURITY_EXCHANGE : "listed on"
 
     SECURITY {
         uuid security_id PK
@@ -337,6 +338,13 @@ erDiagram
         uuid security_ticker_id PK
         uuid security_id FK
         string ticker
+        date valid_from
+        date valid_to
+    }
+    SECURITY_EXCHANGE {
+        uuid security_exchange_id PK
+        uuid security_id FK
+        string exchange
         date valid_from
         date valid_to
     }
@@ -438,7 +446,21 @@ create table security_ticker (
 );
 
 create index on security_ticker (ticker, valid_from, valid_to);
+
+create table security_exchange (
+    security_exchange_id uuid primary key default gen_random_uuid(),
+    security_id          uuid not null references security(security_id),
+    exchange             text not null check (exchange in ('nyse','amex','nasdaq','other')),
+    valid_from           date not null,
+    valid_to             date,
+    constraint exchange_window check (valid_to is null or valid_to > valid_from)
+);
+
+create index on security_exchange (security_id, valid_from);
 ```
+
+NYSE breakpoints (§3.1) use the exchange as of the formation date;
+`delist_exchange` stays for §5.2.1 and must equal the final window's exchange.
 
 Two decisions worth stating outright, because both were ambiguous in an earlier
 draft and both are expensive to change after the first load.
@@ -809,9 +831,10 @@ stay valid — notably "M3 is the trust gate," which appears in `CLAUDE.md`.
 
 ### M1 — Market data + security master
 
-Vendor bars into Parquet. Security master with ticker history, splits, and
-delistings. Characteristics panel (size decile, book-to-market, momentum, dollar
-volume) computed as-of each date.
+Vendor bars into Parquet. Security master with ticker history, listing-exchange
+history, splits, and delistings. Characteristics panel (market equity, bucketed on
+NYSE breakpoints in matching; book-to-market, momentum, dollar volume) computed
+as-of each date.
 
 *Accept when:* a delisted security from 2019 resolves correctly and returns bars
 through its final trading day.
