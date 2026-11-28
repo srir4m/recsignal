@@ -1,0 +1,24 @@
+# ci — dotfiles template v1.0.0. Runs exactly what `mise run ci` runs locally.
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # gitleaks scans the full history
+      - uses: jdx/mise-action@v4 # installs the exact tool versions pinned in .mise.toml
+      - run: mise run ci
