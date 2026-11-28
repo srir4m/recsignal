@@ -17,3 +17,13 @@ data/
 
 node_modules/
 ui/dist/
+.DS_Store
+.env.*
+!.env.example
+coverage/
+graphify-out/
+*.pyc
+.coverage
+coverage.xml
+.claude/worktrees/
+.claude/settings.local.json

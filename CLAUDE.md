@@ -51,3 +51,5 @@ If a new module introduces hidden state, it is in the wrong place.
 Do not start the next milestone until the current one's acceptance test passes
 (`SPEC.md` §10). M3 is the trust gate: if the random and null control sources
 show nonzero abnormal returns, there is a bug, and everything downstream is noise.
+
+@AGENTS.md

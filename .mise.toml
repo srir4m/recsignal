@@ -1,0 +1,40 @@
+# recsignal toolchain + tasks — python template v1.0.0
+# Every gate is a task here; git hooks, CI and the Claude stop-hook all call these.
+[tools]
+python = "3.12"
+uv = "latest"
+gitleaks = "8"
+lefthook = "2"
+
+[env]
+_.python.venv = { path = ".venv", create = true }
+
+[tasks.install]
+description = "Install dependencies from the lockfile"
+run = "uv sync --locked"
+
+# No `dev` task: the API is a stub until M5 (SPEC.md section 10).
+
+[tasks.fmt]
+description = "Auto-format and apply safe lint fixes"
+run = ["uv run ruff format .", "uv run ruff check --fix --quiet ."]
+
+[tasks.lint]
+description = "Lint + formatting check (no changes)"
+run = ["uv run ruff check .", "uv run ruff format --check ."]
+
+[tasks.typecheck]
+description = "mypy --strict"
+run = "uv run mypy"
+
+[tasks.test]
+description = "pytest with branch coverage floor"
+run = "uv run pytest"
+
+[tasks.check]
+description = "Everything CI checks"
+depends = ["lint", "typecheck", "test"]
+
+[tasks.ci]
+description = "CI entrypoint"
+run = ["uv sync --locked", "mise run check", "gitleaks git --redact --no-banner ."]

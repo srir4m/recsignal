@@ -1,0 +1,29 @@
+# lefthook — dotfiles template v1.0.0
+# Git hooks that keep `main` green. `proj new` installs them; otherwise run `lefthook install`.
+# Same commands as CI (`mise run …`), so "passes locally" means "passes in CI".
+
+pre-commit:
+  parallel: true
+  jobs:
+    - name: secrets
+      run: gitleaks git --pre-commit --staged --redact --no-banner
+    - name: format
+      run: mise run fmt
+      stage_fixed: true
+    - name: lint
+      run: mise run lint
+
+commit-msg:
+  jobs:
+    - name: conventional-commit
+      run: scripts/check-commit-msg.sh {1}
+
+pre-push:
+  jobs:
+    - name: check
+      run: mise run check
+
+post-commit:
+  jobs:
+    - name: graph
+      run: command -v graphify >/dev/null && (graphify update . >/dev/null 2>&1 &) || true

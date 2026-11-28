@@ -1,6 +1,7 @@
-"""Placeholder test -- asserts nothing.
+"""Every module imports cleanly.
 
-Exists so `pytest` collects and passes on a skeleton with no behaviour to test.
+Unbuilt milestones are `NotImplementedError` stubs. Importing them still
+catches broken imports and signatures before the milestone that fills them in.
 Real tests arrive with the milestones (`SPEC.md` section 10); the ones the spec
 names outright are:
 
@@ -16,6 +17,23 @@ names outright are:
 
 from __future__ import annotations
 
+import importlib
+import pkgutil
 
-def test_skeleton() -> None:
-    """Collect and pass."""
+import pytest
+
+import recsignal
+
+MODULES = sorted(
+    m.name for m in pkgutil.walk_packages(recsignal.__path__, prefix="recsignal.")
+)
+
+
+def test_every_subpackage_is_discovered() -> None:
+    """Guards the parametrisation below against silently finding nothing."""
+    assert {"recsignal.store.bars", "recsignal.execution.simulator"} <= set(MODULES)
+
+
+@pytest.mark.parametrize("name", MODULES)
+def test_module_imports(name: str) -> None:
+    importlib.import_module(name)

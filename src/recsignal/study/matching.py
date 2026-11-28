@@ -23,9 +23,11 @@ from uuid import UUID
 
 import polars as pl
 
+from recsignal.store import bars
+
 SIZE_BINS = 5
 BOOK_TO_MARKET_BINS = 5
-BOOK_LAG_MONTHS = 6
+BOOK_LAG_MONTHS = bars.BOOK_LAG_MONTHS  # applied by the panel; one source
 REFORMATION_MONTH = 6  # end of June
 
 
