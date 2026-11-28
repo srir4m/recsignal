@@ -269,9 +269,14 @@ def test_delisting_return_compounds_into_final_trading_day(tmp_path: Path) -> No
 
 
 def test_delisting_after_last_bar_lands_on_last_bar(tmp_path: Path) -> None:
-    """Vendor bars often stop before the formal delisting date."""
+    """Vendor bars often stop before the formal delisting date.
+
+    Another security's bar after `delist_date` shows the store covers it, so
+    the early stop is a delisting and not the end of a partial load.
+    """
     a = uuid4()
     write_bars(_bars(a, date(2019, 8, 12), [10.0, 12.0]), tmp_path)
+    write_bars(_bars(uuid4(), date(2019, 10, 1), [50.0]), tmp_path)
     master = _master(_delisted(a, date(2019, 9, 30), -0.4))
 
     out = returns_panel(

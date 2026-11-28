@@ -26,10 +26,10 @@ from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from datetime import date
 from itertools import pairwise
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from recsignal.config import DelistingConfig
 
@@ -68,7 +68,9 @@ class Security(BaseModel):
     delist_date: date | None
     delist_reason: DelistReason | None
     delist_exchange: Exchange | None
-    delist_return: float | None
+    # A delisting return is a realised total return: finite, and no worse than
+    # losing the whole position. NaN here would turn every CAR it touches NaN.
+    delist_return: Annotated[float, Field(ge=-1.0, allow_inf_nan=False)] | None
 
     @model_validator(mode="after")
     def _delisting_fields_consistent(self) -> Self:

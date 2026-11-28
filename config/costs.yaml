@@ -30,9 +30,9 @@ delisting:
   # SPEC.md 5.2.1: Shumway (1997), Shumway & Warther (1999) substitutes, used
   # only where the vendor return is missing and the delisting was
   # performance-related. Contested constants -- sensitivity-tested.
-  performance_related_return:
-    nyse_amex: -0.30
-    nasdaq: -0.55
+  # Substitute returns for a performance-related delisting, by exchange.
+  nyse_amex: -0.30
+  nasdaq: -0.55
 
 controls:
   # SPEC.md 10, M3: TOST equivalence gate on the random and null control

@@ -35,7 +35,11 @@ import polars as pl
 from pydantic import BaseModel
 
 from recsignal.config import DelistingConfig
-from recsignal.store.security_master import SecurityMaster, delisting_return
+from recsignal.store.security_master import (
+    Security,
+    SecurityMaster,
+    delisting_return,
+)
 
 ADV_WINDOW = 20
 """Bars in the ADV window: prior bars only, today's volume is unknown at entry."""
@@ -152,6 +156,16 @@ def _validate(frame: pl.DataFrame) -> pl.DataFrame:
         or frame.schema["trade_date"] != pl.Date
     ):
         msg = "security_id must be String and trade_date must be Date"
+        raise BarStoreError(msg)
+    # A strict cast still parses numeric strings and maps booleans to 0/1, so a
+    # swapped or mistyped vendor column would land silently. Refuse it instead.
+    not_numeric = [
+        f"{c}: {frame.schema[c]}"
+        for c in _STORED
+        if c not in _KEY and not frame.schema[c].is_numeric()
+    ]
+    if not_numeric:
+        msg = f"bar value columns must be numeric, got {not_numeric}"
         raise BarStoreError(msg)
     try:
         out = frame.select(
@@ -303,6 +317,69 @@ def _last_bar_dates(security_ids: Sequence[UUID], root: Path) -> dict[str, date]
     return dict(rows)
 
 
+def _store_end(root: Path) -> date | None:
+    """Latest bar date in the whole store: how far the load has reached.
+
+    Loaders write whole vendor months across every security, so the latest
+    date on disk is the store's coverage. A security's own last bar cannot
+    tell a delisting from the end of a partial backfill; this can.
+    """
+    files = _bar_files(root)
+    if not files:
+        return None
+    sql = f"select max(trade_date) from {_sql_files(files)}"  # noqa: S608 -- paths are quote-escaped
+    with duckdb.connect() as con:
+        row = con.execute(sql).fetchone()
+    return None if row is None else row[0]
+
+
+def _security(master: SecurityMaster, security_id: UUID) -> Security:
+    try:
+        return master.get_security(security_id)
+    except KeyError as exc:
+        msg = f"security {security_id} has bars but is not in the security master"
+        raise BarStoreError(msg) from exc
+
+
+def _delisting_bars(
+    security_ids: Sequence[UUID], root: Path, master: SecurityMaster
+) -> dict[UUID, date]:
+    """The bar each delisted security closes on, where the store shows it.
+
+    That is the security's final stored bar on or before `delist_date` (vendor
+    bars often stop before the formal date), but only once the store's
+    coverage reaches `delist_date`. Before that, the last stored bar is just
+    where the load stops, and dating a delisting there would put a fake
+    delisting return on it. `returns_panel` and `characteristics_panel` both
+    read this, so a name is closed in one exactly when it is closed in the
+    other.
+
+    Raises `BarStoreError` for bars after `delist_date`, or for an id missing
+    from the master.
+    """
+    securities = {sid: _security(master, sid) for sid in security_ids}
+    delisted = {s: sec for s, sec in securities.items() if sec.delist_date is not None}
+    if not delisted:
+        return {}
+    last_bar = _last_bar_dates(list(delisted), root)
+    store_end = _store_end(root)
+    out: dict[UUID, date] = {}
+    for sid, sec in delisted.items():
+        final = last_bar.get(str(sid))
+        delist_date = sec.delist_date
+        if final is None or delist_date is None:
+            continue
+        if final > delist_date:
+            msg = (
+                f"security {sid} has bars through {final}, "
+                f"after its delisting on {delist_date}"
+            )
+            raise BarStoreError(msg)
+        if store_end is not None and store_end >= delist_date:
+            out[sid] = final
+    return out
+
+
 def load_bars(
     security_ids: Sequence[UUID],
     start: date,
@@ -331,29 +408,22 @@ def returns_panel(  # noqa: PLR0913, PLR0917 -- every input explicit, no hidden 
     Columns: `security_id`, `trade_date`, `ret`, `is_delisting_day`.
 
     The delisting is dated at the security's final stored bar on or before
-    `delist_date` (vendor bars often stop before the formal date). That bar's
+    `delist_date` (vendor bars often stop before the formal date), once the
+    store's coverage reaches `delist_date` -- see `_delisting_bars`. That bar's
     return is compounded with the delisting return: `(1 + r)(1 + dlret) - 1`.
     There are no rows after it: the position is closed and contributes zero to
-    subsequent `t`, uniformly across every source and cell.
+    subsequent `t`, uniformly across every source and cell. Repeated ids are
+    read once.
 
-    Raises `BarStoreError` if a delisted security has bars after `delist_date`,
-    and propagates `UnresolvableDelistingReturnError` for a delisting inside the
-    window with no defensible return.
+    Raises `BarStoreError` if a delisted security has bars after `delist_date`
+    or an id is missing from the master, and propagates
+    `UnresolvableDelistingReturnError` for a delisting inside the window with no
+    defensible return.
     """
-    last_bar = _last_bar_dates(security_ids, root)
     delist_rows: list[tuple[str, date, float]] = []
-    for sid in security_ids:
-        sec = master.get_security(sid)
-        final = last_bar.get(str(sid))
-        if sec.delist_date is None or final is None:
-            continue
-        if final > sec.delist_date:
-            msg = (
-                f"security {sid} has bars through {final}, "
-                f"after its delisting on {sec.delist_date}"
-            )
-            raise BarStoreError(msg)
+    for sid, final in _delisting_bars(security_ids, root, master).items():
         if start <= final <= end:
+            sec = master.get_security(sid)
             dlret = delisting_return(sec, substitutes)
             if dlret is None:  # only for a security that is not delisted
                 msg = f"security {sid} has a delist_date but no delisting return"
@@ -397,14 +467,19 @@ def _validate_input(
         msg = f"{what} missing columns: {missing}"
         raise BarStoreError(msg)
     for col, dtype in schema.items():
-        if dtype != pl.Float64 and frame.schema[col] != dtype:
-            msg = f"{what}.{col} must be {dtype}, got {frame.schema[col]}"
+        got = frame.schema[col]
+        if dtype == pl.Float64:
+            ok = got.is_numeric()  # strict casts still parse strings and bools
+        else:
+            # A frame built without an explicit schema types an all-None column
+            # as Null; for a nullable column that is just "no values".
+            ok = got == dtype or (col in nullable and got == pl.Null)
+        if not ok:
+            want = "numeric" if dtype == pl.Float64 else str(dtype)
+            msg = f"{what}.{col} must be {want}, got {got}"
             raise BarStoreError(msg)
     try:
-        out = frame.select(
-            pl.col(c).cast(pl.Float64, strict=True) if t == pl.Float64 else pl.col(c)
-            for c, t in schema.items()
-        )
+        out = frame.select(pl.col(c).cast(t, strict=True) for c, t in schema.items())
     except pl.exceptions.InvalidOperationError as exc:
         msg = f"non-numeric {what} column: {exc}"
         raise BarStoreError(msg) from exc
@@ -523,15 +598,20 @@ def characteristics_panel(
       `k = MOMENTUM_SKIP_BARS + 1`, skipping the most recent month; null without
       a full window.
     - `adv_20d_usd`: mean dollar volume of the `ADV_WINDOW` bars before
-      `as_of`, the same value `load_bars` gives a bar dated `as_of`.
+      `as_of`. It equals `load_bars`' value for a bar dated `as_of` whenever
+      those bars fall inside the lookback cap; a name too thinly traded to have
+      them there gets null here, where `load_bars` looks further back.
 
-    The universe is every security with a bar inside the lookback cap and no
-    delisting before `as_of`. Raw values only: size, book-to-market and ADV
+    The universe is every security with a bar inside the lookback cap, no
+    delisting before `as_of`, and no position already closed before `as_of` by
+    `returns_panel`'s delisting rule (`_delisting_bars`): a name whose bars
+    stopped before its formal delisting does not enter matching on a stale
+    price. Raw values only: size, book-to-market and ADV
     buckets need NYSE breakpoints and are formed by the consumer
     (`study/matching.py`, the `q` axis), not here.
 
-    Raises `BarStoreError` for malformed inputs, or for a security with bars but
-    no security-master row.
+    Raises `BarStoreError` for malformed inputs, for a security with bars but
+    no security-master row, or for bars after a security's `delist_date`.
     """
     funds = _validate_fundamentals(fundamentals)
     shrs = _validate_shares(shares)
@@ -552,15 +632,16 @@ def characteristics_panel(
         ),
     )
 
+    ids = [UUID(s) for s in per_security["security_id"].to_list()]
+    closes_on = _delisting_bars(ids, root, master)
     listed: list[str] = []
-    for sid in per_security["security_id"].to_list():
-        try:
-            sec = master.get_security(UUID(sid))
-        except KeyError as exc:
-            msg = f"security {sid} has bars but is not in the security master"
-            raise BarStoreError(msg) from exc
-        if sec.delist_date is None or sec.delist_date >= as_of:
-            listed.append(sid)
+    for sid in ids:
+        sec = master.get_security(sid)
+        if sec.delist_date is not None and sec.delist_date < as_of:
+            continue
+        if sid in closes_on and closes_on[sid] < as_of:
+            continue  # returns_panel has already closed the position
+        listed.append(str(sid))
 
     known_shares = (
         shrs.filter(pl.col("effective_date") < as_of)
