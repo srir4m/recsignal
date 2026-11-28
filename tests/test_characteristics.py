@@ -80,7 +80,7 @@ def _shares(rows: list[tuple[UUID, date, float]] | None = None) -> pl.DataFrame:
             "shares_outstanding": pl.Float64,
         },
         orient="row",
-    )
+    ).with_columns(filed_date=pl.lit(None, dtype=pl.Date))
 
 
 def _panel(
@@ -138,6 +138,26 @@ def test_shares_outstanding_is_as_of_and_strictly_before(tmp_path: Path) -> None
 
     assert row["shares_outstanding"] == 2_000.0
     assert row["market_equity"] == pytest.approx(20_000.0)
+
+
+def test_shares_wait_for_their_filing_date(tmp_path: Path) -> None:
+    """Shares as of a quarter end are reported weeks later in the 10-Q."""
+    a = uuid4()
+    write_bars(_history(a, 3), tmp_path)
+    shares = _shares([(a, date(2020, 1, 1), 1_000.0)]).vstack(
+        pl.DataFrame(
+            {
+                "security_id": [str(a)],
+                "effective_date": [date(2020, 12, 31)],
+                "shares_outstanding": [2_000.0],
+                "filed_date": [AS_OF],  # filed on as_of: not yet known
+            }
+        )
+    )
+
+    row = _row(_panel(tmp_path, _master(_live(a)), shares=shares), a)
+
+    assert row["shares_outstanding"] == 1_000.0
 
 
 def test_missing_shares_leaves_market_equity_null(tmp_path: Path) -> None:
