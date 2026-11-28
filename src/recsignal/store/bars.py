@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Sequence
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from uuid import UUID
 
@@ -39,6 +39,23 @@ from recsignal.store.security_master import SecurityMaster, delisting_return
 
 ADV_WINDOW = 20
 """Bars in the ADV window: prior bars only, today's volume is unknown at entry."""
+
+MOMENTUM_BARS = 252
+"""Momentum lookback in bars: twelve months of trading days."""
+
+MOMENTUM_SKIP_BARS = 21
+"""Most recent bars skipped by momentum: the short-term reversal month (12-1)."""
+
+BOOK_LAG_MONTHS = 6
+"""Book equity is public this long after fiscal period end (`SPEC.md` 3.1)."""
+
+PANEL_LOOKBACK_DAYS = 400
+"""Calendar cap on the panel's bar history. 253 trading days span about 367
+calendar days; the slack absorbs holidays and short halts, while a long halt
+leaves momentum null instead of stretching the window over stale prices."""
+
+BAR_ARRAY_FIELDS = ("open", "high", "low", "close", "volume", "dividend", "adv_20d_usd")
+"""Column order of `to_arrays` output: the simulator indexes bars by position."""
 
 _KEY = ["security_id", "trade_date"]
 _PRICES = ["open", "high", "low", "close"]
@@ -61,6 +78,40 @@ _RETURNS: dict[str, pl.DataType] = {
 }
 
 
+_FUNDAMENTALS: dict[str, pl.DataType] = {
+    "security_id": pl.String(),
+    "period_end": pl.Date(),
+    "filed_date": pl.Date(),
+    "book_equity": pl.Float64(),
+}
+_SHARES: dict[str, pl.DataType] = {
+    "security_id": pl.String(),
+    "effective_date": pl.Date(),
+    "shares_outstanding": pl.Float64(),
+}
+_PANEL_BARS: dict[str, pl.DataType] = {
+    "security_id": pl.String(),
+    "trade_date": pl.Date(),
+    "close": pl.Float64(),
+    "volume": pl.Float64(),
+    "dividend": pl.Float64(),
+    "prev_close": pl.Float64(),
+    "k": pl.Int64(),
+}
+_PANEL: dict[str, pl.DataType] = {
+    "security_id": pl.String(),
+    "last_bar_date": pl.Date(),
+    "close": pl.Float64(),
+    "shares_outstanding": pl.Float64(),
+    "market_equity": pl.Float64(),
+    "fiscal_period_end": pl.Date(),
+    "book_equity": pl.Float64(),
+    "book_to_market": pl.Float64(),
+    "momentum_12_1": pl.Float64(),
+    "adv_20d_usd": pl.Float64(),
+}
+
+
 class BarStoreError(ValueError):
     """Bars that are malformed, or inconsistent with the security master."""
 
@@ -77,6 +128,17 @@ class BarSchema(BaseModel):
     close: float
     volume: float
     dividend: float
+
+
+def _check_canonical_ids(frame: pl.DataFrame) -> None:
+    for raw in frame["security_id"].unique().to_list():
+        try:
+            canonical = str(UUID(raw))
+        except ValueError:
+            canonical = None
+        if canonical != raw:
+            msg = f"security_id {raw!r} is not a canonical UUID string"
+            raise BarStoreError(msg)
 
 
 def _validate(frame: pl.DataFrame) -> pl.DataFrame:
@@ -112,14 +174,7 @@ def _validate(frame: pl.DataFrame) -> pl.DataFrame:
         msg = f"nulls in bar columns: {null_cols}"
         raise BarStoreError(msg)
 
-    for raw in out["security_id"].unique().to_list():
-        try:
-            canonical = str(UUID(raw))
-        except ValueError:
-            canonical = None
-        if canonical != raw:
-            msg = f"security_id {raw!r} is not a canonical UUID string"
-            raise BarStoreError(msg)
+    _check_canonical_ids(out)
 
     checks = {
         # NaN is not null to Polars and fails every comparison, so without this
@@ -178,8 +233,18 @@ def write_bars(frame: pl.DataFrame, root: Path) -> None:
         os.replace(tmp, path)
 
 
-def _bar_files(root: Path) -> list[str]:
-    return sorted(str(p) for p in root.glob("year=*/month=*/bars.parquet"))
+def _bar_files(
+    root: Path, start: date | None = None, end: date | None = None
+) -> list[str]:
+    """Month files, pruned by path to the months overlapping `start..end`."""
+    lo = (start.year, start.month) if start else (0, 0)
+    hi = (end.year, end.month) if end else (9999, 12)
+    files = []
+    for p in root.glob("year=*/month=*/bars.parquet"):
+        ym = (int(p.parent.parent.name[5:]), int(p.parent.name[6:]))
+        if lo <= ym <= hi:
+            files.append(str(p))
+    return sorted(files)
 
 
 def _sql_files(files: list[str]) -> str:
@@ -319,24 +384,238 @@ def returns_panel(
     return out
 
 
-def characteristics_panel(as_of: date, root: Path) -> pl.DataFrame:
-    """Point-in-time panel: size, book-to-market, momentum, dollar volume.
+def _validate_input(
+    frame: pl.DataFrame,
+    schema: dict[str, pl.DataType],
+    what: str,
+    nullable: frozenset[str] = frozenset(),
+) -> pl.DataFrame:
+    """Shared column, dtype, null and id checks for the panel's frame inputs."""
+    missing = [c for c in schema if c not in frame.columns]
+    if missing:
+        msg = f"{what} missing columns: {missing}"
+        raise BarStoreError(msg)
+    for col, dtype in schema.items():
+        if dtype != pl.Float64 and frame.schema[col] != dtype:
+            msg = f"{what}.{col} must be {dtype}, got {frame.schema[col]}"
+            raise BarStoreError(msg)
+    try:
+        out = frame.select(
+            pl.col(c).cast(pl.Float64, strict=True) if t == pl.Float64 else pl.col(c)
+            for c, t in schema.items()
+        )
+    except pl.exceptions.InvalidOperationError as exc:
+        msg = f"non-numeric {what} column: {exc}"
+        raise BarStoreError(msg) from exc
 
-    Book value is lagged six months from fiscal period end, so the panel holds
-    only what was public at the time. Never join on current fundamentals
-    (`SPEC.md` sections 3.1, 11).
+    null_cols = [
+        c
+        for c, n in zip(out.columns, out.null_count().row(0), strict=True)
+        if n and c not in nullable
+    ]
+    if null_cols:
+        msg = f"nulls in {what} columns: {null_cols}"
+        raise BarStoreError(msg)
+    floats = [c for c, t in schema.items() if t == pl.Float64]
+    if out.select(pl.any_horizontal(~pl.col(floats).is_finite()).any()).item():
+        msg = f"non-finite values in {what}"
+        raise BarStoreError(msg)
+    _check_canonical_ids(out)
+    return out
 
-    Not built: needs a fundamentals source (book equity, shares outstanding),
-    which is not chosen yet.
+
+def _validate_fundamentals(frame: pl.DataFrame) -> pl.DataFrame:
+    out = _validate_input(
+        frame, _FUNDAMENTALS, "fundamentals", nullable=frozenset({"filed_date"})
+    )
+    # Two rows for one fiscal period are a restatement. Without filing dates
+    # there is no way to say which one was public when, so refuse to guess.
+    ambiguous = (
+        out.group_by("security_id", "period_end")
+        .agg(n=pl.len(), undated=pl.col("filed_date").null_count())
+        .filter((pl.col("n") > 1) & (pl.col("undated") > 0))
+    )
+    if ambiguous.height:
+        msg = (
+            f"{ambiguous.height} fiscal period(s) with several rows and no "
+            "filed_date to order them"
+        )
+        raise BarStoreError(msg)
+    if out.select(
+        pl.struct("security_id", "period_end", "filed_date").is_duplicated().any()
+    ).item():
+        msg = "duplicate (security_id, period_end, filed_date) in fundamentals"
+        raise BarStoreError(msg)
+    return out
+
+
+def _validate_shares(frame: pl.DataFrame) -> pl.DataFrame:
+    out = _validate_input(frame, _SHARES, "shares")
+    if out.select((pl.col("shares_outstanding") <= 0).any()).item():
+        msg = "nonpositive shares_outstanding"
+        raise BarStoreError(msg)
+    if out.select(
+        pl.struct("security_id", "effective_date").is_duplicated().any()
+    ).item():
+        msg = "duplicate (security_id, effective_date) in shares"
+        raise BarStoreError(msg)
+    return out
+
+
+def _panel_bars(as_of: date, root: Path) -> pl.DataFrame:
+    """The last `MOMENTUM_BARS + 1` bars strictly before `as_of`, per security.
+
+    `k` counts back from 1, the last bar before `as_of`. Only bars inside the
+    calendar lookback cap are read, so the window cannot stretch over a halt.
     """
-    raise NotImplementedError
+    start = as_of - timedelta(days=PANEL_LOOKBACK_DAYS)
+    files = _bar_files(root, start, as_of)
+    if not files:
+        return pl.DataFrame(schema=_PANEL_BARS)
+    sql = f"""
+        with b as (
+            select
+                security_id, trade_date, close, volume, dividend,
+                lag(close) over w as prev_close,
+                row_number() over (
+                    partition by security_id order by trade_date desc
+                ) as k
+            from {_sql_files(files)}
+            where trade_date >= $start and trade_date < $as_of
+            window w as (partition by security_id order by trade_date)
+        )
+        select * from b where k <= $max_k
+    """
+    params = {"start": start, "as_of": as_of, "max_k": MOMENTUM_BARS + 1}
+    with duckdb.connect() as con:
+        out: pl.DataFrame = con.execute(sql, params).pl()
+    return out.cast(pl.Schema(_PANEL_BARS))
+
+
+def characteristics_panel(
+    as_of: date,
+    root: Path,
+    master: SecurityMaster,
+    fundamentals: pl.DataFrame,
+    shares: pl.DataFrame,
+) -> pl.DataFrame:
+    """Point-in-time characteristics, as known at the start of `as_of`.
+
+    One look-ahead rule for every column: nothing dated on or after `as_of`
+    enters, so the panel holds what an order at the open of `as_of` could have
+    known (`SPEC.md` 3.1, 11). Columns:
+
+    - `close`, `last_bar_date`: the last bar strictly before `as_of`.
+    - `shares_outstanding`: the latest row with `effective_date < as_of`.
+      It must be on the same split-adjustment basis as the stored bars, so
+      that `close * shares` is market equity (the product is invariant to the
+      adjustment; each factor alone is not).
+    - `market_equity`: `close * shares_outstanding`; null without shares.
+    - `book_equity`, `fiscal_period_end`: the latest fiscal period that is at
+      least `BOOK_LAG_MONTHS` past its end (FYE December enters at the end of
+      June) and, when `filed_date` is known, filed before `as_of`. Among
+      restatements of that period, the latest filed one. Book equity is the
+      loader's Fama-French definition; this function does not derive it.
+    - `book_to_market`: `book_equity / market_equity`, null when book equity is
+      nonpositive (Fama-French drop those from the sort) or either is missing.
+    - `momentum_12_1`: total return from bar `k = MOMENTUM_BARS + 1` to bar
+      `k = MOMENTUM_SKIP_BARS + 1`, skipping the most recent month; null without
+      a full window.
+    - `adv_20d_usd`: mean dollar volume of the `ADV_WINDOW` bars before
+      `as_of`, the same value `load_bars` gives a bar dated `as_of`.
+
+    The universe is every security with a bar inside the lookback cap and no
+    delisting before `as_of`. Raw values only: size, book-to-market and ADV
+    buckets need NYSE breakpoints and are formed by the consumer
+    (`study/matching.py`, the `q` axis), not here.
+
+    Raises `BarStoreError` for malformed inputs, or for a security with bars but
+    no security-master row.
+    """
+    funds = _validate_fundamentals(fundamentals)
+    shrs = _validate_shares(shares)
+    bars = _panel_bars(as_of, root)
+
+    k = pl.col("k")
+    recent_adv = k <= ADV_WINDOW
+    in_momentum = k.is_between(MOMENTUM_SKIP_BARS + 1, MOMENTUM_BARS)
+    log_factor = ((pl.col("close") + pl.col("dividend")) / pl.col("prev_close")).log()
+    per_security = bars.group_by("security_id").agg(
+        last_bar_date=pl.col("trade_date").filter(k == 1).first(),
+        close=pl.col("close").filter(k == 1).first(),
+        momentum_12_1=pl.when(k.max() > MOMENTUM_BARS).then(
+            log_factor.filter(in_momentum).sum().exp() - 1
+        ),
+        adv_20d_usd=pl.when(recent_adv.sum() == ADV_WINDOW).then(
+            (pl.col("close") * pl.col("volume")).filter(recent_adv).mean()
+        ),
+    )
+
+    listed: list[str] = []
+    for sid in per_security["security_id"].to_list():
+        try:
+            sec = master.get_security(UUID(sid))
+        except KeyError as exc:
+            msg = f"security {sid} has bars but is not in the security master"
+            raise BarStoreError(msg) from exc
+        if sec.delist_date is None or sec.delist_date >= as_of:
+            listed.append(sid)
+
+    known_shares = (
+        shrs.filter(pl.col("effective_date") < as_of)
+        .sort("security_id", "effective_date")
+        .unique("security_id", keep="last")
+        .select("security_id", "shares_outstanding")
+    )
+    public = pl.col("period_end").dt.offset_by(f"{BOOK_LAG_MONTHS}mo") <= as_of
+    filed = pl.col("filed_date").is_null() | (pl.col("filed_date") < as_of)
+    known_book = (
+        funds.filter(public & filed)
+        .sort("security_id", "period_end", "filed_date", nulls_last=False)
+        .unique("security_id", keep="last")
+        .select("security_id", "book_equity", fiscal_period_end=pl.col("period_end"))
+    )
+
+    market_equity = pl.col("close") * pl.col("shares_outstanding")
+    out = (
+        per_security.filter(pl.col("security_id").is_in(listed))
+        .join(known_shares, on="security_id", how="left")
+        .join(known_book, on="security_id", how="left")
+        .with_columns(market_equity=market_equity)
+        .with_columns(
+            book_to_market=pl.when(pl.col("book_equity") > 0).then(
+                pl.col("book_equity") / pl.col("market_equity")
+            )
+        )
+        .select(list(_PANEL))
+        .sort("security_id")
+    )
+    return out.cast(pl.Schema(_PANEL))
 
 
 def to_arrays(frame: pl.DataFrame) -> npt.NDArray[np.float64]:
-    """Materialise a frame as the raw arrays the simulator takes.
+    """One security's bars as the raw 2-D array the simulator takes.
 
-    The simulator does no I/O; the boundary is crossed here, not there
-    (`SPEC.md` section 7). Not built: the array layout is fixed by the
-    simulator at M3.
+    Shape `(n_bars, len(BAR_ARRAY_FIELDS))`, float64, C-contiguous, columns in
+    `BAR_ARRAY_FIELDS` order. Row `i` is the simulator's `timestamp == i`, so
+    rows must be in strictly increasing `trade_date`; a null `adv_20d_usd`
+    becomes NaN. The simulator does no I/O; the boundary is crossed here, not
+    there (`SPEC.md` section 7).
     """
-    raise NotImplementedError
+    missing = [
+        c
+        for c in ("security_id", "trade_date", *BAR_ARRAY_FIELDS)
+        if c not in frame.columns
+    ]
+    if missing:
+        msg = f"frame missing columns for the simulator: {missing}"
+        raise BarStoreError(msg)
+    if frame["security_id"].n_unique() > 1:
+        msg = "to_arrays takes one security at a time"
+        raise BarStoreError(msg)
+    dates = frame["trade_date"]
+    if not dates.is_sorted() or dates.is_duplicated().any():
+        msg = "trade_date must be strictly increasing"
+        raise BarStoreError(msg)
+    arr = frame.select(pl.col(f).cast(pl.Float64) for f in BAR_ARRAY_FIELDS)
+    return np.ascontiguousarray(arr.to_numpy(), dtype=np.float64)
