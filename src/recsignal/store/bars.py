@@ -82,13 +82,13 @@ _RETURNS: dict[str, pl.DataType] = {
 }
 
 
-_FUNDAMENTALS: dict[str, pl.DataType] = {
+FUNDAMENTALS_SCHEMA: dict[str, pl.DataType] = {
     "security_id": pl.String(),
     "period_end": pl.Date(),
     "filed_date": pl.Date(),
     "book_equity": pl.Float64(),
 }
-_SHARES: dict[str, pl.DataType] = {
+SHARES_SCHEMA: dict[str, pl.DataType] = {
     "security_id": pl.String(),
     "effective_date": pl.Date(),
     "shares_outstanding": pl.Float64(),
@@ -500,9 +500,14 @@ def _validate_input(
     return out
 
 
-def _validate_fundamentals(frame: pl.DataFrame) -> pl.DataFrame:
+def validate_fundamentals(frame: pl.DataFrame) -> pl.DataFrame:
+    """`FUNDAMENTALS_SCHEMA` rows, checked; raises `BarStoreError` otherwise.
+
+    `filed_date` may be null (only the six-month lag then applies), but a
+    fiscal period with several rows needs every one of them dated.
+    """
     out = _validate_input(
-        frame, _FUNDAMENTALS, "fundamentals", nullable=frozenset({"filed_date"})
+        frame, FUNDAMENTALS_SCHEMA, "fundamentals", nullable=frozenset({"filed_date"})
     )
     # Two rows for one fiscal period are a restatement. Without filing dates
     # there is no way to say which one was public when, so refuse to guess.
@@ -525,8 +530,9 @@ def _validate_fundamentals(frame: pl.DataFrame) -> pl.DataFrame:
     return out
 
 
-def _validate_shares(frame: pl.DataFrame) -> pl.DataFrame:
-    out = _validate_input(frame, _SHARES, "shares")
+def validate_shares(frame: pl.DataFrame) -> pl.DataFrame:
+    """`SHARES_SCHEMA` rows, checked: positive, one row per security and date."""
+    out = _validate_input(frame, SHARES_SCHEMA, "shares")
     if out.select((pl.col("shares_outstanding") <= 0).any()).item():
         msg = "nonpositive shares_outstanding"
         raise BarStoreError(msg)
@@ -613,8 +619,8 @@ def characteristics_panel(
     Raises `BarStoreError` for malformed inputs, for a security with bars but
     no security-master row, or for bars after a security's `delist_date`.
     """
-    funds = _validate_fundamentals(fundamentals)
-    shrs = _validate_shares(shares)
+    funds = validate_fundamentals(fundamentals)
+    shrs = validate_shares(shares)
     bars = _panel_bars(as_of, root)
 
     k = pl.col("k")
