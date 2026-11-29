@@ -20,7 +20,12 @@ from recsignal.store.bars import (
     returns_panel,
     write_bars,
 )
-from recsignal.store.security_master import Security, SecurityMaster, SecurityTicker
+from recsignal.store.security_master import (
+    Security,
+    SecurityExchange,
+    SecurityMaster,
+    SecurityTicker,
+)
 
 SHUMWAY = DelistingConfig(nyse_amex=-0.30, nasdaq=-0.55)
 
@@ -61,7 +66,22 @@ def _live(security_id: UUID) -> Security:
 
 
 def _master(*securities: Security) -> SecurityMaster:
-    return SecurityMaster(securities=securities, tickers=[])
+    """A master where every security has one open-ended listing window.
+
+    The panel refuses a listed name with no exchange (NYSE breakpoints need
+    it), so the default listing is the delisting exchange, or NASDAQ.
+    """
+    exchanges = [
+        SecurityExchange(
+            security_exchange_id=uuid4(),
+            security_id=sec.security_id,
+            exchange=sec.delist_exchange or "nasdaq",
+            valid_from=date(1900, 1, 1),
+            valid_to=None,
+        )
+        for sec in securities
+    ]
+    return SecurityMaster(securities=securities, tickers=[], exchanges=exchanges)
 
 
 # --- write / load -----------------------------------------------------------

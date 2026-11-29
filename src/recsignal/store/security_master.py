@@ -42,7 +42,10 @@ onto those three; it gets no substitute either.
 """
 
 Exchange = Literal["nyse", "amex", "nasdaq", "other"]
-"""Listing exchange at delisting. Shumway's constants exist for the first three."""
+"""A listing exchange: of a `SecurityExchange` window, or at delisting.
+
+Shumway's delisting constants exist for the first three.
+"""
 
 
 class SecurityMasterError(ValueError):
@@ -243,8 +246,9 @@ class SecurityMaster:
     def exchange_as_of(self, security_id: UUID, as_of: date) -> Exchange | None:
         """The listing exchange on `as_of`, or `None` outside every window.
 
-        `None` also for a security with no exchange history at all, so a
-        consumer forming NYSE breakpoints treats it as not NYSE-listed.
+        `None` also for a security with no exchange history at all.
+        `characteristics_panel` refuses such a name rather than letting it
+        silently drop out of the NYSE breakpoint set.
         """
         windows = self._listings.get(security_id)
         if windows is None:
@@ -264,18 +268,30 @@ class SecurityMaster:
 
 
 def _check_final_exchange(security: Security, final: SecurityExchange) -> None:
-    """A delisted security's last listing must be its `delist_exchange`.
+    """A delisted security's last listing must be its `delist_exchange`, and
+    must start no later than `delist_date`.
 
     5.2.1 picks the Shumway substitute by `delist_exchange`; if the history
     disagrees, one of the two vendor fields is wrong and the substitute with it.
+    The final window may close before `delist_date` -- vendors often end the
+    listing when trading stops -- and gaps between windows are allowed:
+    `characteristics_panel` refuses a listed name with no window instead.
     """
-    if security.delist_date is None or security.delist_exchange == final.exchange:
+    if security.delist_date is None:
         return
-    msg = (
-        f"security {security.security_id} has delist_exchange "
-        f"{security.delist_exchange!r} but its last listing is {final.exchange!r}"
-    )
-    raise SecurityMasterError(msg)
+    if final.valid_from > security.delist_date:
+        msg = (
+            f"security {security.security_id} has a listing window starting "
+            f"{final.valid_from}, after its delisting on {security.delist_date}"
+        )
+        raise SecurityMasterError(msg)
+    if security.delist_exchange != final.exchange:
+        msg = (
+            f"security {security.security_id} has delist_exchange "
+            f"{security.delist_exchange!r} but its last listing is "
+            f"{final.exchange!r}"
+        )
+        raise SecurityMasterError(msg)
 
 
 def delisting_return(security: Security, substitutes: DelistingConfig) -> float | None:

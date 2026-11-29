@@ -14,7 +14,7 @@ from uuid import UUID, uuid4
 import pytest
 from pydantic import ValidationError
 
-from recsignal.store.bars import characteristics_panel, write_bars
+from recsignal.store.bars import BarStoreError, characteristics_panel, write_bars
 from recsignal.store.security_master import (
     Exchange,
     Security,
@@ -137,17 +137,60 @@ def test_matching_delist_exchange_is_accepted() -> None:
 # --- the panel --------------------------------------------------------------
 
 
-def test_panel_reports_the_exchange_of_the_last_bar(tmp_path: Path) -> None:
-    """Same look-ahead rule as every other column: nothing on or after as_of.
+def test_panel_reports_the_exchange_on_the_formation_date(tmp_path: Path) -> None:
+    """`SPEC.md` 5.1: NYSE breakpoints use the exchange as of the formation date.
 
-    The move takes effect on `as_of` itself, so the panel still says NASDAQ.
+    A transfer is announced before it takes effect, so a move effective on
+    `as_of` is known at the open: the name already counts as NYSE.
     """
+    a = uuid4()
+    write_bars(_bars(a, MOVE - timedelta(days=3), [10.0] * 3), tmp_path)
+    master = _master([_live(a)], _moved(a))
+
+    panel = characteristics_panel(MOVE, tmp_path, master, _fundamentals(), _shares())
+
+    assert panel["exchange"].to_list() == ["nyse"]
+
+
+def test_stale_last_bar_does_not_freeze_the_exchange(tmp_path: Path) -> None:
+    """Thinly traded: last bar weeks before as_of, and the move in between."""
+    a = uuid4()
+    write_bars(_bars(a, MOVE - timedelta(days=30), [10.0] * 3), tmp_path)
+    master = _master([_live(a)], _moved(a))
+
+    panel = characteristics_panel(
+        MOVE + timedelta(days=1), tmp_path, master, _fundamentals(), _shares()
+    )
+
+    assert panel["exchange"].to_list() == ["nyse"]
+
+
+def test_panel_refuses_a_listed_name_with_no_exchange(tmp_path: Path) -> None:
+    """A loader that forgot exchange rows must fail, not hand matching an
+    empty NYSE set."""
     a, b = uuid4(), uuid4()
     for sid in (a, b):
         write_bars(_bars(sid, MOVE - timedelta(days=3), [10.0] * 3), tmp_path)
     master = _master([_live(a), _live(b)], _moved(a))
 
-    panel = characteristics_panel(MOVE, tmp_path, master, _fundamentals(), _shares())
+    with pytest.raises(BarStoreError, match="exchange"):
+        characteristics_panel(MOVE, tmp_path, master, _fundamentals(), _shares())
 
-    by_id = dict(zip(panel["security_id"], panel["exchange"], strict=True))
-    assert by_id == {str(a): "nasdaq", str(b): None}
+
+def test_final_window_starting_after_the_delisting_is_rejected() -> None:
+    a = uuid4()
+    rows = [_window(a, "nasdaq", date(2021, 6, 1), None)]
+
+    with pytest.raises(SecurityMasterError, match="after"):
+        _master([_delisted(a, date(2021, 3, 1), None)], rows)
+
+
+def test_final_window_may_close_before_the_formal_delisting() -> None:
+    """Vendors often end the listing when trading stops, before the formal
+    date; the panel, not the master, catches bars with no listing."""
+    a = uuid4()
+    rows = [_window(a, "nasdaq", date(2010, 1, 1), date(2021, 2, 1))]
+
+    master = _master([_delisted(a, date(2021, 3, 1), None)], rows)
+
+    assert master.exchange_as_of(a, date(2021, 1, 29)) == "nasdaq"
