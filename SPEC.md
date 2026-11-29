@@ -383,6 +383,7 @@ erDiagram
         uuid run_id PK
         string config_hash
         string event_snapshot_id
+        string market_snapshot_id
         string parser_version
         int event_count
         string hypothesis_family
@@ -588,7 +589,14 @@ content hash over the event ids in scope. `config_hash` alone cannot make a run
 reproducible, because the event store is append-only and the same config re-run a
 month later reads more events and produces a different surface. Reproducibility is
 the reason the §4.1 layer split exists at all, so the claim needs to be true rather
-than aspirational — a run is reproducible from `(config_hash, event_snapshot_id)`.
+than aspirational — a run is reproducible from `(config_hash, event_snapshot_id,
+market_snapshot_id)`.
+
+**`market_snapshot_id`** does the same for market data. The bar and fundamentals
+stores upsert in place — a restated bar or a vendor correction replaces the stored
+row — so the events and config alone do not pin the returns and characteristics a
+run computed. It is a content hash over every stored Parquet file
+(`store/snapshot.py`).
 
 **`hypothesis_family` and `is_primary`** implement §3.7. Family is declared by the
 run, never inferred afterwards, which is what stops the family from being redrawn
@@ -763,6 +771,7 @@ recsignal/
 │   │   ├── events.py            # Postgres access, Pydantic models
 │   │   ├── bars.py              # Parquet + DuckDB; characteristics panel
 │   │   ├── fundamentals.py      # book equity + shares, the panel's inputs
+│   │   ├── snapshot.py          # market-data content id for the registry
 │   │   └── security_master.py
 │   ├── study/
 │   │   ├── matching.py          # size x B/M matched portfolios
@@ -886,7 +895,8 @@ M3 is the trust gate. If controls show alpha, everything downstream is noise.
 The 4-D sweep across Tier A sources. Full registry logging of every run. FDR
 correction within each hypothesis family (§3.7).
 
-*Accept when:* the surface is reproducible from `(config_hash, event_snapshot_id)`;
+*Accept when:* the surface is reproducible from `(config_hash, event_snapshot_id,
+market_snapshot_id)`;
 the registry can report exactly how many hypotheses have been tested and how many
 were primary; and exploratory cells are labelled as such in the output rather than
 carrying significance claims.

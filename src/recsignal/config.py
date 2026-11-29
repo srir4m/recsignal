@@ -1,8 +1,8 @@
 """Configuration loading -- `SPEC.md` section 9.
 
 Pydantic Settings plus the YAML in `config/`, producing a hashable config object
-per run. `config_hash` is one half of the reproducibility claim in section 5.4;
-`event_snapshot_id` is the other.
+per run. `config_hash` is one leg of the reproducibility claim in section 5.4;
+`event_snapshot_id` and `market_snapshot_id` are the others.
 
 `SourceConfig.effective_rule` is required, not optional: `SPEC.md` section 5.2
 makes a source with no rule a startup failure.
