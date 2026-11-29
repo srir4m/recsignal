@@ -79,13 +79,28 @@ class HoldoutConfig(_Strict):
     records_in_registry: Literal["used_holdout"]
 
 
+class PurgeConfig(_Strict):
+    """Boundary purge -- `SPEC.md` 13.7.
+
+    One fixed window per event, the same for every cell: the event is in its
+    partition's sample only if `pre_event_trading_days` before entry through
+    `post_event_trading_days` after, extended by the largest swept latency,
+    lies inside its partition. Fixed rather than per horizon, so every point
+    on a decay curve comes from the same events.
+    """
+
+    rule: Literal["fixed_window_within_partition"]
+    pre_event_trading_days: int = Field(ge=0)
+    post_event_trading_days: int = Field(ge=1)
+
+
 class PartitionConfig(_Strict):
     """The committed partition rule -- `SPEC.md` section 5.3, INVARIANT."""
 
     version: int
     timestamp_column: Literal["effective_ts_utc"]
     boundaries: PartitionBoundaries
-    purge_gap_trading_days: int = Field(ge=0)
+    purge: PurgeConfig
     holdout: HoldoutConfig
 
 

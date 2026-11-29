@@ -87,6 +87,17 @@ system tests something new rather than reproducing known results.
   event study methodology.
 - **Perold (1988), "The Implementation Shortfall".** Cost accounting framework.
 
+Analyst recommendations, the Tier A ratings source, have their own literature:
+
+- **Womack (1996), "Do Brokerage Analysts' Recommendations Have Investment
+  Value?", Journal of Finance.** A price reaction to rating changes, then
+  post-recommendation drift: brief after upgrades, lasting months after
+  downgrades. The M3 replication target (§10).
+- **Barber, Lehavy, McNichols & Trueman (2001), "Can Investors Profit from the
+  Prophets?", Journal of Finance.** Consensus-recommendation portfolios earn
+  abnormal gross returns that do not survive transaction costs, the §2 prior
+  stated for a second, independent source.
+
 **Empirical warning.** The inverse-Cramer ETF (SJIM) launched March 2023, lost
 roughly 15%, and closed February 2024. The long version (LJIM) also closed.
 Professionals with real infrastructure traded the obvious version of this thesis
@@ -987,9 +998,14 @@ Honest list. These are not solved, and pretending otherwise weakens the work.
 
 7. **Partition boundary leakage.** Events near a train/validation or
    validation/holdout boundary have return windows up to 130 trading days long that
-   cross it, so the partitions are not fully independent. The standard remedy is a
-   purge gap between partitions, which is not currently built. Documented rather
-   than solved.
+   cross it, so the partitions are not fully independent. Resolved by a purge
+   pinned in `config/partitions.yaml` before any run: an event is in its
+   partition's sample only if its window `[−5, 130]` trading days, extended by the
+   largest swept latency, lies inside the partition — one fixed window for every
+   cell, so each decay curve (§3.3) is fitted on one set of events rather than a
+   sample that changes with `h`. The cost is roughly the last six months of train
+   and of validation. Applied by the study engine (M3); partition assignment
+   itself is unchanged.
 
 ---
 

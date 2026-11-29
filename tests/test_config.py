@@ -36,6 +36,9 @@ def test_the_committed_config_loads() -> None:
     cfg = load_config(CONFIG)
 
     assert cfg.partitions.timestamp_column == "effective_ts_utc"
+    assert cfg.partitions.purge.rule == "fixed_window_within_partition"
+    assert cfg.partitions.purge.pre_event_trading_days == 5
+    assert cfg.partitions.purge.post_event_trading_days == 130
     assert cfg.costs.delisting.nasdaq == pytest.approx(-0.55)
     assert set(cfg.sources) >= {"benzinga_ratings", "edgar_form4", "control_null"}
 

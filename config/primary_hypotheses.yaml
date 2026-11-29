@@ -28,9 +28,12 @@ signal_kind: direction_sign   # first pass, SPEC.md 3.2 -- a three-level rank,
 
 families:
 
-  # SPEC.md 2: Engelberg, Sasseville & Williams document spike-and-reversal with
-  # CAR peaking ~2 days out and decaying toward zero. SPEC.md 2.1: the overnight
-  # gap (Neumann & Kenny) means the tradable entry is the open, not the publish
+  # SPEC.md 2, analyst recommendations: Womack (1996) and Barber, Lehavy,
+  # McNichols & Trueman (2001) document a price reaction to rating changes
+  # followed by post-recommendation drift -- brief after upgrades, lasting
+  # months after downgrades. That drift is the M3 replication target. The
+  # overnight-gap argument (Neumann & Kenny, carried over from the Cramer work
+  # by analogy) means the tradable entry is the open, not the publish
   # timestamp -- so the question is what survives past the opening print.
   benzinga_latency_decay:
     description: >
