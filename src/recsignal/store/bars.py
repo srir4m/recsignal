@@ -106,6 +106,7 @@ _PANEL_BARS: dict[str, pl.DataType] = {
 _PANEL: dict[str, pl.DataType] = {
     "security_id": pl.String(),
     "last_bar_date": pl.Date(),
+    "exchange": pl.String(),
     "close": pl.Float64(),
     "shares_outstanding": pl.Float64(),
     "market_equity": pl.Float64(),
@@ -586,11 +587,16 @@ def characteristics_panel(
 ) -> pl.DataFrame:
     """Point-in-time characteristics, as known at the start of `as_of`.
 
-    One look-ahead rule for every column: nothing dated on or after `as_of`
+    One look-ahead rule for every column but `exchange` (below): nothing dated
+    on or after `as_of`
     enters, so the panel holds what an order at the open of `as_of` could have
     known (`SPEC.md` 3.1, 11). Columns:
 
     - `close`, `last_bar_date`: the last bar strictly before `as_of`.
+    - `exchange`: the listing exchange on `as_of`, from the master's exchange
+      history: NYSE breakpoints use the exchange as of the formation date
+      (`SPEC.md` 5.1). The one column dated on `as_of` itself, because a
+      transfer is announced before it takes effect.
     - `shares_outstanding`: the latest row with `effective_date < as_of` that,
       when its `filed_date` is known, was filed before `as_of` (shares as of a
       quarter end are reported weeks later; effective is not publish).
@@ -622,7 +628,8 @@ def characteristics_panel(
     (`study/matching.py`, the `q` axis), not here.
 
     Raises `BarStoreError` for malformed inputs, for a security with bars but
-    no security-master row, or for bars after a security's `delist_date`.
+    no security-master row, for bars after a security's `delist_date`, or for
+    a listed security with no exchange window on `as_of`.
     """
     funds = validate_fundamentals(fundamentals)
     shrs = validate_shares(shares)
@@ -654,6 +661,21 @@ def characteristics_panel(
             continue  # returns_panel has already closed the position
         listed.append(str(sid))
 
+    listings = {sid: master.exchange_as_of(UUID(sid), as_of) for sid in listed}
+    unlisted = [sid for sid, exchange in listings.items() if exchange is None]
+    if unlisted:
+        # Matching selects NYSE names on this column; a silent null would
+        # shrink the breakpoint set instead of failing.
+        msg = (
+            f"{len(unlisted)} listed securities have no exchange window on "
+            f"{as_of}, e.g. {unlisted[0]}"
+        )
+        raise BarStoreError(msg)
+    exchanges = pl.DataFrame(
+        {"security_id": list(listings), "exchange": list(listings.values())},
+        schema={"security_id": pl.String, "exchange": pl.String},
+    )
+
     shares_filed = pl.col("filed_date").is_null() | (pl.col("filed_date") < as_of)
     known_shares = (
         shrs.filter((pl.col("effective_date") < as_of) & shares_filed)
@@ -673,6 +695,7 @@ def characteristics_panel(
     market_equity = pl.col("close") * pl.col("shares_outstanding")
     out = (
         per_security.filter(pl.col("security_id").is_in(listed))
+        .join(exchanges, on="security_id", how="left")
         .join(known_shares, on="security_id", how="left")
         .join(known_book, on="security_id", how="left")
         .with_columns(market_equity=market_equity)

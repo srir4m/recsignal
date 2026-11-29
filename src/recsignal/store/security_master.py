@@ -42,7 +42,10 @@ onto those three; it gets no substitute either.
 """
 
 Exchange = Literal["nyse", "amex", "nasdaq", "other"]
-"""Listing exchange at delisting. Shumway's constants exist for the first three."""
+"""A listing exchange: of a `SecurityExchange` window, or at delisting.
+
+Shumway's delisting constants exist for the first three.
+"""
 
 
 class SecurityMasterError(ValueError):
@@ -119,25 +122,64 @@ class SecurityTicker(BaseModel):
         )
 
 
-def _check_disjoint(windows: Sequence[SecurityTicker], what: str) -> None:
+class SecurityExchange(BaseModel):
+    """One listing window on `security_exchange` -- `SPEC.md` 5.1.
+
+    Half-open like `SecurityTicker`: `[valid_from, valid_to)`, so a transfer
+    from NASDAQ to NYSE hands over on one date with no gap and no overlap.
+    NYSE breakpoints (3.1) read this as of the formation date; `delist_exchange`
+    on `Security` stays for the Shumway substitute (5.2.1).
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    security_exchange_id: UUID
+    security_id: UUID
+    exchange: Exchange
+    valid_from: date
+    valid_to: date | None
+
+    @model_validator(mode="after")
+    def _window_non_empty(self) -> Self:
+        if self.valid_to is not None and self.valid_to <= self.valid_from:
+            msg = f"exchange window for {self.security_id} is empty or inverted"
+            raise ValueError(msg)
+        return self
+
+    def contains(self, as_of: date) -> bool:
+        """Whether `as_of` falls inside this window."""
+        return self.valid_from <= as_of and (
+            self.valid_to is None or as_of < self.valid_to
+        )
+
+
+def _check_disjoint[W: (SecurityTicker, SecurityExchange)](
+    windows: Sequence[W], what: str
+) -> None:
     """Raise if any two windows, sorted by `valid_from`, overlap."""
     for prev, nxt in pairwise(windows):
         if prev.valid_to is None or prev.valid_to > nxt.valid_from:
             msg = (
-                f"overlapping ticker windows for {what}: "
-                f"{prev.ticker} {prev.valid_from}..{prev.valid_to} and "
-                f"{nxt.ticker} {nxt.valid_from}..{nxt.valid_to}"
+                f"overlapping windows for {what}: "
+                f"{_label(prev)} {prev.valid_from}..{prev.valid_to} and "
+                f"{_label(nxt)} {nxt.valid_from}..{nxt.valid_to}"
             )
             raise SecurityMasterError(msg)
 
 
+def _label(window: SecurityTicker | SecurityExchange) -> str:
+    return window.ticker if isinstance(window, SecurityTicker) else window.exchange
+
+
 class SecurityMaster:
-    """Immutable as-of view over `security` and `security_ticker` rows."""
+    """Immutable as-of view over `security`, `security_ticker` and
+    `security_exchange` rows."""
 
     def __init__(
         self,
         securities: Iterable[Security],
         tickers: Iterable[SecurityTicker],
+        exchanges: Iterable[SecurityExchange] = (),
     ) -> None:
         by_id: dict[UUID, Security] = {}
         for sec in securities:
@@ -162,7 +204,22 @@ class SecurityMaster:
             rows.sort(key=lambda r: r.valid_from)
             _check_disjoint(rows, f"security {security_id}")
 
+        listings: defaultdict[UUID, list[SecurityExchange]] = defaultdict(list)
+        for listing in exchanges:
+            if listing.security_id not in by_id:
+                msg = f"exchange window references unknown {listing.security_id}"
+                raise SecurityMasterError(msg)
+            listings[listing.security_id].append(listing)
+        for security_id, windows in listings.items():
+            windows.sort(key=lambda r: r.valid_from)
+            _check_disjoint(windows, f"exchange of {security_id}")
+            _check_final_exchange(by_id[security_id], windows[-1])
+
         self._securities = by_id
+        self._listings = {s: tuple(rows) for s, rows in listings.items()}
+        self._listing_starts = {
+            s: tuple(r.valid_from for r in rows) for s, rows in listings.items()
+        }
         self._windows = {t: tuple(rows) for t, rows in by_ticker.items()}
         self._starts = {
             t: tuple(r.valid_from for r in rows) for t, rows in by_ticker.items()
@@ -186,6 +243,21 @@ class SecurityMaster:
             return windows[i].security_id
         return None
 
+    def exchange_as_of(self, security_id: UUID, as_of: date) -> Exchange | None:
+        """The listing exchange on `as_of`, or `None` outside every window.
+
+        `None` also for a security with no exchange history at all.
+        `characteristics_panel` refuses such a name rather than letting it
+        silently drop out of the NYSE breakpoint set.
+        """
+        windows = self._listings.get(security_id)
+        if windows is None:
+            return None
+        i = bisect_right(self._listing_starts[security_id], as_of) - 1
+        if i >= 0 and windows[i].contains(as_of):
+            return windows[i].exchange
+        return None
+
     def get_security(self, security_id: UUID) -> Security:
         """Fetch identity and delisting fields for one security.
 
@@ -193,6 +265,33 @@ class SecurityMaster:
         store is a foreign key into this table, so a miss is a bug.
         """
         return self._securities[security_id]
+
+
+def _check_final_exchange(security: Security, final: SecurityExchange) -> None:
+    """A delisted security's last listing must be its `delist_exchange`, and
+    must start no later than `delist_date`.
+
+    5.2.1 picks the Shumway substitute by `delist_exchange`; if the history
+    disagrees, one of the two vendor fields is wrong and the substitute with it.
+    The final window may close before `delist_date` -- vendors often end the
+    listing when trading stops -- and gaps between windows are allowed:
+    `characteristics_panel` refuses a listed name with no window instead.
+    """
+    if security.delist_date is None:
+        return
+    if final.valid_from > security.delist_date:
+        msg = (
+            f"security {security.security_id} has a listing window starting "
+            f"{final.valid_from}, after its delisting on {security.delist_date}"
+        )
+        raise SecurityMasterError(msg)
+    if security.delist_exchange != final.exchange:
+        msg = (
+            f"security {security.security_id} has delist_exchange "
+            f"{security.delist_exchange!r} but its last listing is "
+            f"{final.exchange!r}"
+        )
+        raise SecurityMasterError(msg)
 
 
 def delisting_return(security: Security, substitutes: DelistingConfig) -> float | None:
