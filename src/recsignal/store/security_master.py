@@ -258,6 +258,21 @@ class SecurityMaster:
             return windows[i].exchange
         return None
 
+    def rows(
+        self,
+    ) -> tuple[
+        tuple[Security, ...], tuple[SecurityTicker, ...], tuple[SecurityExchange, ...]
+    ]:
+        """Every row the master was built from, for content hashing.
+
+        Order is not meaningful; `store/snapshot.py` canonicalises it.
+        """
+        return (
+            tuple(self._securities.values()),
+            tuple(r for rows in self._windows.values() for r in rows),
+            tuple(r for rows in self._listings.values() for r in rows),
+        )
+
     def get_security(self, security_id: UUID) -> Security:
         """Fetch identity and delisting fields for one security.
 

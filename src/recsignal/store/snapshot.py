@@ -1,26 +1,45 @@
 """Market-data snapshot id -- the third leg of reproducibility, `SPEC.md` 5.4.
 
-The bar and fundamentals stores upsert in place: a restated bar or a vendor
-correction replaces the stored row. `(config_hash, event_snapshot_id)` pins the
-config and the events a run saw, but not the market data it computed returns
-and characteristics from, so a run re-done after a re-pull could silently
-differ. The registry records this id alongside the other two.
+Market data is everything below the event store that a run reads besides its
+events: the bar store, the fundamentals store, and the security master's rows
+(delisting returns, ticker and exchange windows). The stores upsert in place and
+the master is reloaded from a vendor, so `(config_hash, event_snapshot_id)` pins
+a run's config and events but not the returns and characteristics it computed.
+The registry records this id alongside the other two.
 
-The id is SHA-256 over every stored Parquet file's path, relative to its store
-root and labelled by store, and the SHA-256 of its bytes. It identifies bytes,
-not logical content: rewriting identical rows with a different file layout also
-changes it, which errs on the side of calling two snapshots different. Temp
-files from an interrupted write (`*.parquet.tmp`) are never served and are
-ignored. Hashing reads every file once; at the dataset sizes `SPEC.md` 9
-assumes, that is seconds.
+The id is SHA-256 over:
+
+- each file the readers open -- `year=*/month=*/bars.parquet` under the bar
+  root, `fundamentals.parquet` and `shares.parquet` under the fundamentals root
+  -- as its store-relative path and the SHA-256 of its bytes. Nothing else under
+  a root counts: a stray export or an interrupted write's `*.parquet.tmp` was
+  never served;
+- the master's rows as canonical JSON, sorted, without the surrogate row ids,
+  so reloading the same rows with fresh ids is the same data.
+
+It identifies bytes, not logical content: rewriting identical rows with a
+different file layout also changes it, which errs on the side of calling two
+snapshots different.
+
+The id is read from disk, not from the reads a run makes. The stores are
+single-writer (`store/fundamentals.py`), so no write should land during a run;
+the run orchestrator (M4) must still compute the id before and after a run and
+refuse to log the run if the two differ.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 
+from pydantic import BaseModel
+
+from recsignal.store.fundamentals import FUNDAMENTALS_FILE, SHARES_FILE
+from recsignal.store.security_master import SecurityMaster
+
 _CHUNK = 1 << 20
+_SURROGATE_IDS = {"security_ticker_id", "security_exchange_id"}
 
 
 def _file_digest(path: Path) -> str:
@@ -31,16 +50,38 @@ def _file_digest(path: Path) -> str:
     return h.hexdigest()
 
 
-def market_snapshot_id(bars_root: Path, fundamentals_root: Path) -> str:
-    """Content id of both market-data stores, for `experiment_run`.
+def _served_files(bars_root: Path, fundamentals_root: Path) -> list[tuple[str, Path]]:
+    """`(label, path)` for exactly the files the store readers open."""
+    bars = sorted(bars_root.glob("year=*/month=*/bars.parquet"))
+    funds = [fundamentals_root / FUNDAMENTALS_FILE, fundamentals_root / SHARES_FILE]
+    return [("bars", p) for p in bars if p.is_file()] + [
+        ("fundamentals", p) for p in funds if p.is_file()
+    ]
+
+
+def _canonical(rows: tuple[BaseModel, ...]) -> list[str]:
+    return sorted(
+        json.dumps(r.model_dump(mode="json", exclude=_SURROGATE_IDS), sort_keys=True)
+        for r in rows
+    )
+
+
+def market_snapshot_id(
+    bars_root: Path, fundamentals_root: Path, master: SecurityMaster
+) -> str:
+    """Content id of all market data a run reads, for `experiment_run`.
 
     Stable across machines and checkout locations (paths are relative), and
-    changed by any write that changes a stored byte in either store.
+    changed by any write that changes a served byte or a master row.
     """
     h = hashlib.sha256()
-    for label, root in (("bars", bars_root), ("fundamentals", fundamentals_root)):
-        files = sorted(root.rglob("*.parquet")) if root.exists() else []
-        for path in files:
-            rel = path.relative_to(root).as_posix()
-            h.update(f"{label}/{rel}\0{_file_digest(path)}\n".encode())
+    roots = {"bars": bars_root, "fundamentals": fundamentals_root}
+    for label, path in _served_files(bars_root, fundamentals_root):
+        rel = path.relative_to(roots[label]).as_posix()
+        h.update(f"{label}/{rel}\0{_file_digest(path)}\n".encode())
+    for name, rows in zip(
+        ("security", "security_ticker", "security_exchange"), master.rows(), strict=True
+    ):
+        for row in _canonical(rows):
+            h.update(f"{name}\0{row}\n".encode())
     return h.hexdigest()

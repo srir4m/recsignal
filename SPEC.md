@@ -594,9 +594,11 @@ market_snapshot_id)`.
 
 **`market_snapshot_id`** does the same for market data. The bar and fundamentals
 stores upsert in place — a restated bar or a vendor correction replaces the stored
-row — so the events and config alone do not pin the returns and characteristics a
-run computed. It is a content hash over every stored Parquet file
-(`store/snapshot.py`).
+row — and the security master is reloaded from a vendor, so the events and config
+alone do not pin the returns and characteristics a run computed. It is a content
+hash over the files the store readers open and the security master's rows, without
+surrogate ids (`store/snapshot.py`). The run orchestrator computes it before and
+after a run and refuses to log the run if the two differ.
 
 **`hypothesis_family` and `is_primary`** implement §3.7. Family is declared by the
 run, never inferred afterwards, which is what stops the family from being redrawn
