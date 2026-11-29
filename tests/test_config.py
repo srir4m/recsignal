@@ -95,6 +95,31 @@ def test_partition_boundaries_must_be_ordered(tmp_path: Path) -> None:
         load_config(cfg)
 
 
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda d: d.update(control_null_overrides={"cohort": "day"}),
+        lambda d: d["sources"]["edgar_form4"].update(source_id="form4"),
+        lambda d: d["sources"].update(empty_source=None),
+    ],
+    ids=["unknown-top-level-key", "source-id-override", "empty-entry"],
+)
+def test_sources_file_is_strict_at_every_level(tmp_path: Path, mutate: object) -> None:
+    cfg = _copy(tmp_path)
+    _rewrite(cfg / "sources.yaml", mutate)
+
+    with pytest.raises(ValidationError):
+        load_config(cfg)
+
+
+def test_sources_version_is_part_of_the_hash(tmp_path: Path) -> None:
+    cfg = _copy(tmp_path)
+    before = config_hash(load_config(cfg))
+    _rewrite(cfg / "sources.yaml", lambda d: d.update(version=2))
+
+    assert config_hash(load_config(cfg)) != before
+
+
 def test_config_hash_is_stable_and_content_sensitive(tmp_path: Path) -> None:
     cfg = _copy(tmp_path)
     before = config_hash(load_config(cfg))

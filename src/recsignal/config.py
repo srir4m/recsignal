@@ -1,8 +1,8 @@
 """Configuration loading -- `SPEC.md` section 9.
 
-Pydantic Settings plus the YAML in `config/`, producing a hashable config object
-per run. `config_hash` is one leg of the reproducibility claim in section 5.4;
-`event_snapshot_id` and `market_snapshot_id` are the others.
+Pydantic Settings plus the YAML in `config/`, producing a content-addressed
+config object per run. `config_hash` is one leg of the reproducibility claim in
+section 5.4; `event_snapshot_id` and `market_snapshot_id` are the others.
 
 `SourceConfig.effective_rule` is required, not optional: `SPEC.md` section 5.2
 makes a source with no rule a startup failure.
@@ -56,6 +56,27 @@ class SourceConfig(_Strict):
     min_cohort_events: int = Field(ge=1)
     is_pick_source: bool = True
     mirrors: tuple[str, ...] = ()
+
+
+class SourcesFile(_Strict):
+    """`config/sources.yaml` as written, before defaults are merged.
+
+    Strict at every level: an unknown top-level section fails, an entry must be
+    a mapping, and an entry may not set `source_id` -- its key in the file is
+    its id, and a second spelling of it would be silently overwritten.
+    """
+
+    version: int
+    defaults: dict[str, Any] = Field(default_factory=dict)
+    sources: dict[str, dict[str, Any]]
+
+    @model_validator(mode="after")
+    def _no_explicit_ids(self) -> Self:
+        named = [key for key, entry in self.sources.items() if "source_id" in entry]
+        if named:
+            msg = f"sources set source_id explicitly (the key is the id): {named}"
+            raise ValueError(msg)
+        return self
 
 
 class PartitionBoundaries(_Strict):
@@ -158,9 +179,15 @@ class CostConfig(_Strict):
 
 
 class Config(BaseSettings):
-    """The whole run configuration, hashable via `config_hash`."""
+    """The whole run configuration, content-addressed via `config_hash`.
+
+    Frozen, but not `hash()`-able (`sources` is a dict): identify a config by
+    `config_hash`, never by object identity or `hash()`.
+    """
 
     model_config = SettingsConfigDict(extra="forbid", frozen=True)
+
+    sources_version: int
 
     sources: dict[str, SourceConfig]
     partitions: PartitionConfig
@@ -180,12 +207,14 @@ def load_config(config_dir: Path) -> Config:
         data: dict[str, Any] = yaml.safe_load((config_dir / name).read_text())
         return data
 
-    sources = read("sources.yaml")
-    defaults: dict[str, Any] = sources.get("defaults", {})
+    sources = SourcesFile.model_validate(read("sources.yaml"))
     return Config(
+        sources_version=sources.version,
         sources={
-            key: SourceConfig.model_validate({**defaults, **entry, "source_id": key})
-            for key, entry in sources["sources"].items()
+            key: SourceConfig.model_validate(
+                {**sources.defaults, **entry, "source_id": key}
+            )
+            for key, entry in sources.sources.items()
         },
         partitions=PartitionConfig.model_validate(read("partitions.yaml")),
         costs=CostConfig.model_validate(read("costs.yaml")),
@@ -195,8 +224,8 @@ def load_config(config_dir: Path) -> Config:
 def config_hash(config: Config) -> str:
     """Stable content hash over the resolved configuration.
 
-    Written to `experiment_run.config_hash`; half of the reproducibility pair in
-    `SPEC.md` section 5.4. SHA-256 over canonical JSON (sorted keys, no
+    Written to `experiment_run.config_hash`; one leg of the reproducibility
+    triple in `SPEC.md` section 5.4. SHA-256 over canonical JSON (sorted keys, no
     whitespace) of the validated config, so comments and key order in the YAML
     do not change it and every resolved value does.
     """
