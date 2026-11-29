@@ -18,9 +18,19 @@ boundaries:
   train_end: 2024-01-01        # exclusive
   validation_end: 2025-07-01   # exclusive; validation is 2024-01-01 .. 2025-06-30
 
-# SPEC.md 13.7: a purge gap between partitions is the standard remedy for return
-# windows crossing a boundary. Not built. Documented, not solved.
-purge_gap_trading_days: 0
+# SPEC.md 13.7: return windows must not cross a partition boundary. One fixed
+# window per event, the same for every cell: an event is in its partition's
+# sample only if pre_event_trading_days before entry through
+# post_event_trading_days after -- extended by the largest swept latency, in
+# whole trading days -- lies inside its partition. A per-horizon purge would give
+# each horizon and latency a different sample, so the decay curve (SPEC.md 3.3)
+# would mix decay with sample composition. Cost: roughly the last six months of
+# train and of validation leave the sample. Applied by the study engine (M3);
+# the event's partition itself stays a pure function of effective_ts_utc.
+purge:
+  rule: fixed_window_within_partition
+  pre_event_trading_days: 5     # the h < 0 leakage window, SPEC.md 3.1 / 3.3
+  post_event_trading_days: 130  # the longest horizon in the SPEC.md 3.3 fit
 
 holdout:
   requires_flag: "--use-holdout"

@@ -32,12 +32,17 @@ before fetching any bytes, which for backfilled history proves nothing.
 ## Conventions
 
 - Python 3.12, `uv` for dependency management, `ruff` for lint and format.
-- Pydantic v2 models at every layer boundary. The execution simulator is the one
-  exemption: `CostParams` and `Fill` are Pydantic, but bars and quotes pass through
-  as raw arrays. A capacity sweep calls it thousands of times and the property
-  tests need arrays. This is deliberate — do not "fix" it.
+- Pydantic v2 models at every layer boundary, with two deliberate exemptions —
+  do not "fix" either:
+  - The execution simulator: `CostParams` and `Fill` are Pydantic, but bars and
+    quotes pass through as raw arrays. A capacity sweep calls it thousands of
+    times and the property tests need arrays.
+  - The market-data stores: bars, fundamentals and shares cross the store
+    boundary as Polars frames validated column-wise on write (`BarSchema` and the
+    `*_SCHEMA` dicts in `store/bars.py` are the contract). A model per row would
+    turn every vendor load into a Python loop over millions of rows.
 - Polars for event-study transforms, DuckDB for bar joins. Not pandas.
-- Type hints everywhere; mypy strict on `src/recsignal/`.
+- Type hints everywhere; mypy strict on `src/recsignal/` and `tests/`.
 - Tests: pytest, with hypothesis property tests for the simulator.
 
 ## Before writing a new module

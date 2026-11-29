@@ -7,8 +7,10 @@ Two fields carry more weight than the rest:
 - `event_snapshot_id` identifies the event set the run saw -- row count plus a
   content hash over the event ids in scope. `config_hash` alone cannot make a
   run reproducible, because the store is append-only and the same config re-run
-  a month later reads more events. A run is reproducible from
-  `(config_hash, event_snapshot_id)`.
+  a month later reads more events.
+- `market_snapshot_id` does the same for market data, which upserts in place
+  (`store/snapshot.py`). A run is reproducible from
+  `(config_hash, event_snapshot_id, market_snapshot_id)`.
 - `hypothesis_family` and `is_primary` implement section 3.7. Family is
   declared by the run, never inferred afterwards, which is what stops it being
   redrawn around whatever turned out to be significant.
@@ -32,6 +34,7 @@ class ExperimentRun(BaseModel):
     run_id: UUID
     config_hash: str
     event_snapshot_id: str
+    market_snapshot_id: str
     parser_version: str
     event_count: int
     hypothesis_family: str

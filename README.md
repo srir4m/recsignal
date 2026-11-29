@@ -6,8 +6,10 @@ portfolios, information coefficient, decay, net alpha after modelled execution
 costs, and breadth. Design, invariants and build order: [SPEC.md](SPEC.md).
 Agent and contributor rules: [CLAUDE.md](CLAUDE.md), [AGENTS.md](AGENTS.md).
 
-Status: M1 (market data + security master), code complete on synthetic data;
-real-data acceptance waits on a vendor feed.
+Status: M1 (market data + security master) is code complete on synthetic data:
+security master with ticker and exchange history, Parquet bar store with
+delisting returns, point-in-time characteristics panel, fundamentals store.
+Real-data acceptance waits on the WRDS (CRSP/Compustat) feed.
 
 ## Develop
 
