@@ -750,7 +750,8 @@ recsignal/
 │   │   └── <one per source>
 │   ├── store/
 │   │   ├── events.py            # Postgres access, Pydantic models
-│   │   ├── bars.py              # Parquet + DuckDB
+│   │   ├── bars.py              # Parquet + DuckDB; characteristics panel
+│   │   ├── fundamentals.py      # book equity + shares, the panel's inputs
 │   │   └── security_master.py
 │   ├── study/
 │   │   ├── matching.py          # size x B/M matched portfolios
