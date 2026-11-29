@@ -46,7 +46,7 @@ def _shares(rows: list[tuple[UUID, date, float]]) -> pl.DataFrame:
             "shares_outstanding": pl.Float64,
         },
         orient="row",
-    )
+    ).with_columns(filed_date=pl.lit(None, dtype=pl.Date))
 
 
 # --- round trip and upsert --------------------------------------------------
@@ -84,6 +84,59 @@ def test_rewriting_undated_rows_replaces_rather_than_duplicates(tmp_path: Path) 
     out = load_fundamentals(tmp_path)
 
     assert out["book_equity"].to_list() == [1.5]
+
+
+def test_a_dated_row_supersedes_an_undated_one(tmp_path: Path) -> None:
+    """A filing date is more information, not a conflicting fact.
+
+    Before the fix the stored undated row survived next to the dated one and
+    every later write of that period failed as ambiguous.
+    """
+    a = uuid4()
+    write_fundamentals(_fundamentals([(a, date(2019, 12, 31), None, 500.0)]), tmp_path)
+    write_fundamentals(
+        _fundamentals([(a, date(2019, 12, 31), date(2020, 2, 14), 500.0)]), tmp_path
+    )
+
+    out = load_fundamentals(tmp_path)
+
+    assert out["filed_date"].to_list() == [date(2020, 2, 14)]
+
+
+def test_replace_mode_drops_a_securitys_stale_rows(tmp_path: Path) -> None:
+    """A corrected filing date cannot be told from a restatement by the store,
+    so a full re-pull says so: the stale 2020-02-01 row would leak early."""
+    a, b = uuid4(), uuid4()
+    write_fundamentals(
+        _fundamentals(
+            [
+                (a, date(2019, 12, 31), date(2020, 2, 1), 500.0),
+                (b, date(2019, 12, 31), date(2020, 2, 1), 70.0),
+            ]
+        ),
+        tmp_path,
+    )
+
+    write_fundamentals(
+        _fundamentals([(a, date(2019, 12, 31), date(2020, 3, 15), 500.0)]),
+        tmp_path,
+        mode="replace",
+    )
+
+    out = load_fundamentals(tmp_path)
+    assert out.filter(pl.col("security_id") == str(a))["filed_date"].to_list() == [
+        date(2020, 3, 15)
+    ]
+    assert out.filter(pl.col("security_id") == str(b)).height == 1
+
+
+def test_replace_mode_for_shares(tmp_path: Path) -> None:
+    a = uuid4()
+    write_shares(_shares([(a, date(2020, 1, 1), 10.0)]), tmp_path)
+
+    write_shares(_shares([(a, date(2020, 1, 2), 10.0)]), tmp_path, mode="replace")
+
+    assert load_shares(tmp_path)["effective_date"].to_list() == [date(2020, 1, 2)]
 
 
 def test_restatements_accumulate_by_filing_date(tmp_path: Path) -> None:

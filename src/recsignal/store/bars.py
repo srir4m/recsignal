@@ -92,6 +92,7 @@ SHARES_SCHEMA: dict[str, pl.DataType] = {
     "security_id": pl.String(),
     "effective_date": pl.Date(),
     "shares_outstanding": pl.Float64(),
+    "filed_date": pl.Date(),
 }
 _PANEL_BARS: dict[str, pl.DataType] = {
     "security_id": pl.String(),
@@ -533,7 +534,9 @@ def validate_fundamentals(frame: pl.DataFrame) -> pl.DataFrame:
 
 def validate_shares(frame: pl.DataFrame) -> pl.DataFrame:
     """`SHARES_SCHEMA` rows, checked: positive, one row per security and date."""
-    out = _validate_input(frame, SHARES_SCHEMA, "shares")
+    out = _validate_input(
+        frame, SHARES_SCHEMA, "shares", nullable=frozenset({"filed_date"})
+    )
     if out.select((pl.col("shares_outstanding") <= 0).any()).item():
         msg = "nonpositive shares_outstanding"
         raise BarStoreError(msg)
@@ -592,7 +595,9 @@ def characteristics_panel(
     - `exchange`: the listing exchange on `last_bar_date`, from the master's
       exchange history; null without one. NYSE breakpoints (`SPEC.md` 3.1)
       select on it.
-    - `shares_outstanding`: the latest row with `effective_date < as_of`.
+    - `shares_outstanding`: the latest row with `effective_date < as_of` that,
+      when its `filed_date` is known, was filed before `as_of` (shares as of a
+      quarter end are reported weeks later; effective is not publish).
       It must be on the same split-adjustment basis as the stored bars, so
       that `close * shares` is market equity (the product is invariant to the
       adjustment; each factor alone is not).
@@ -666,8 +671,9 @@ def characteristics_panel(
         schema={"security_id": pl.String, "exchange": pl.String},
     )
 
+    shares_filed = pl.col("filed_date").is_null() | (pl.col("filed_date") < as_of)
     known_shares = (
-        shrs.filter(pl.col("effective_date") < as_of)
+        shrs.filter((pl.col("effective_date") < as_of) & shares_filed)
         .sort("security_id", "effective_date")
         .unique("security_id", keep="last")
         .select("security_id", "shares_outstanding")
