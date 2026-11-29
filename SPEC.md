@@ -955,11 +955,12 @@ Read SPEC.md before making architectural decisions.
 ## Conventions
 
 - Python 3.12, uv for dependency management, ruff for lint and format.
-- Pydantic v2 models at every layer boundary. The execution simulator is the one
-  exemption: CostParams and Fill are Pydantic, bars and quotes pass as raw arrays.
-  Deliberate — do not "fix" it.
+- Pydantic v2 models at every layer boundary. Two exemptions, both deliberate —
+  do not "fix" them: the execution simulator (CostParams and Fill are Pydantic,
+  bars and quotes pass as raw arrays), and the market-data stores (Polars frames
+  validated column-wise on write).
 - Polars for event-study transforms; DuckDB for bar joins. Not pandas.
-- Type hints everywhere; mypy strict on src/recsignal/.
+- Type hints everywhere; mypy strict on src/recsignal/ and tests/.
 - Tests: pytest, with hypothesis property tests for the simulator.
 
 ## Before writing a new module
